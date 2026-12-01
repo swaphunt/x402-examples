@@ -22,6 +22,7 @@ Test knobs (environment, read on every request):
                         (the response is lost after the money moved)
     FAKE_RPC_STATUS     status for the fake Base JSON-RPC (e.g. 503: the RPC is down)
     FAKE_PAID_DELAY     seconds to wait before answering a paid request (to make calls overlap)
+    FAKE_BAD_BODY       1: a settled request gets its receipt but a body that is not JSON
 /.well-known/x402 lists every endpoint with its USDC-on-Base amount, like the real API's price list.
 POST /rpc is a fake Base JSON-RPC for reconciling payments: eth_getBlockByNumber returns a block with
 the current time, and eth_call to USDC authorizationState(from, nonce) is 1 if this fake settled that
@@ -174,6 +175,13 @@ class Handler(BaseHTTPRequestHandler):
         body = {"path": url.path, "query": query, "source": "fake"}
         if url.path == "/v1/tools/price":
             body["price"] = 1.0  # what alert-bot reads
+        if os.getenv("FAKE_BAD_BODY") == "1":
+            raw = b"not json"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("PAYMENT-RESPONSE", encode_payment_response_header(settle))
+            self.end_headers()
+            return self.wfile.write(raw)
         self._send(200, body,
                    {"PAYMENT-RESPONSE": encode_payment_response_header(settle)})
 

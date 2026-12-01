@@ -302,6 +302,14 @@ def test_alert_lost_response_blocks_the_next_round(api, key, monkeypatch):
     assert len(signed()) == 1 and len(fake_swaphunt.paid_log) == 1
 
 
+def test_alert_keeps_a_settled_payment_counted_when_the_body_is_unreadable(api, key, monkeypatch):
+    monkeypatch.setenv("FAKE_BAD_BODY", "1")
+    r = alert("--pay", "--once", env={"PRIVATE_KEY": key}, tmp=api.tmp)
+    assert r.returncode != 0 and "could not be read" in r.stderr, r.stdout + r.stderr
+    assert "This run cost $0.005." in r.stdout, "a settled payment is never released from the cap"
+    assert len(fake_swaphunt.paid_log) == 1
+
+
 # --- daily-brief ------------------------------------------------------------------
 
 def brief(*args, env: dict | None = None):

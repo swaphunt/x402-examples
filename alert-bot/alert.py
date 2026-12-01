@@ -60,12 +60,16 @@ class Unknown(Exception):
     """A payment was signed and its outcome is unknown."""
 
 
+class NotSigned(Exception):
+    """Nothing was signed, so nothing was paid."""
+
+
 async def pay_and_fetch(q, key: str) -> dict:
     """Pay exactly the quoted amount (at most the advertised price, to SwapHunt) and return the price data."""
     entry, notes = PENDING.begin(key)  # PaymentBlocked: nothing signed
     for note in notes:
         print(note, file=sys.stderr)
-    settled = False
+    r, settled, error = None, False, None
     try:
         client = guarded_client(EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"])), PRICE, PENDING, entry,
                                 quote=q)
@@ -73,12 +77,13 @@ async def pay_and_fetch(q, key: str) -> dict:
             r = await http.get(URL, params={"asset": ASSET})
         receipt = r.headers.get("PAYMENT-RESPONSE")
         settled = r.status_code == 200 and bool(receipt) and decode_payment_response_header(receipt).success
-    finally:
-        if PENDING.finish(entry, settled):
-            raise Unknown("the outcome is unknown")
-    if not settled:
-        raise RuntimeError(f"HTTP {r.status_code}")
-    return r.json()
+    except Exception as e:
+        error = e
+    if PENDING.finish(entry, settled):
+        raise Unknown("the outcome is unknown")
+    if not settled:  # the journal shows nothing was signed
+        raise NotSigned(f"{type(error).__name__}: {error}" if error else f"HTTP {r.status_code}") from error
+    return r.json()  # paid: if this fails, the payment still counts
 
 
 def telegram(text: str) -> bool:
@@ -157,12 +162,16 @@ def main() -> None:
             print(f"Possibly paid ${price:.3f}, no data: the outcome is unknown. No new check is paid until it is "
                   f"reconciled (automatically, once the authorization has expired). Journal: {PENDING.path}",
                   file=sys.stderr)
-        except Exception as e:
-            spent -= price  # the guard journal shows nothing stayed signed
-            if isinstance(e, NoMatchingRequirementsError) or isinstance(e.__cause__, NoMatchingRequirementsError):
-                print(f"Not paid: price or terms changed ({e})", file=sys.stderr)
+        except NotSigned as e:
+            spent -= price
+            cause = e.__cause__
+            if isinstance(cause, NoMatchingRequirementsError) or isinstance(getattr(cause, "__cause__", None),
+                                                                            NoMatchingRequirementsError):
+                print(f"Not paid: price or terms changed ({cause})", file=sys.stderr)
             else:
-                print(f"Not paid: {type(e).__name__}: {e}", file=sys.stderr)
+                print(f"Not paid: {e}", file=sys.stderr)
+        except Exception as e:  # paid, but the response could not be read: it stays counted
+            print(f"Paid ${price:.3f}, but the response could not be read: {type(e).__name__}", file=sys.stderr)
         else:
             failed = False
             message = crossed(data["price"])
