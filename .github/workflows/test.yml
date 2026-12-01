@@ -27,7 +27,7 @@ jobs:
           node-version: "22.18"
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: quickstart/typescript
-      - run: pip install -r tests/requirements.txt
+      - run: pip install --require-hashes -r tests/requirements.txt
       - run: python -m pytest tests -q -rs
 
   package:
