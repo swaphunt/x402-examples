@@ -479,3 +479,26 @@ def test_advertised_prices_in_the_examples_match_the_api():
     assert len(brief) == 4 and all(int(amount) == live[path] for path, amount in brief)
     for lang in ("python", "typescript"):
         assert re.search(r"PRICE = (\d+)n?;?", readme_snippet(lang))[1] == str(live["/v1/market/fear-greed"])
+
+
+SECRET_RPC = "http://user:hunter2@127.0.0.1:9/v2/RPCKEY123?apikey=QUERYKEY456"  # a dead port, like a keyed provider URL
+
+
+def _assert_rpc_secrets_hidden(text: str) -> None:
+    assert "could not check" in text, text
+    assert "127.0.0.1" in text, "the host is named so the user knows which RPC failed"
+    for secret in ("hunter2", "RPCKEY123", "QUERYKEY456", "user:"):
+        assert secret not in text, f"the RPC URL's {secret!r} leaked into the message"
+
+
+def test_rpc_url_secrets_never_reach_the_output(api, key, monkeypatch):
+    # Keyed RPC providers put the API key in the path or query: only scheme and host may be shown.
+    monkeypatch.setenv("FAKE_STATUS", "503")
+    quickstart("python", "--pay", env={"PRIVATE_KEY": key})
+    monkeypatch.delenv("FAKE_STATUS")
+    expire_pending(api.pending)
+    r = quickstart("python", "--pay", env={"PRIVATE_KEY": key, "BASE_RPC_URL": SECRET_RPC})
+    _assert_rpc_secrets_hidden(r.stdout + r.stderr)
+    (res,) = mcp({"X402_PAY": "1", "PRIVATE_KEY": key, "BASE_RPC_URL": SECRET_RPC}, [("get_fear_greed", {})])
+    _assert_rpc_secrets_hidden(res["error"])
+    assert len(signed()) == 1
