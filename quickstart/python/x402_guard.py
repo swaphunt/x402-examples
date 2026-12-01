@@ -94,6 +94,16 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _host_only(url: str) -> str:
+    """Scheme and host of a URL. Keyed RPC providers put the key in the path, query or userinfo: never shown."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.hostname}" if parts.hostname else "the configured URL"
+    except ValueError:
+        return "the configured URL"
+
+
 def _when(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -179,7 +189,7 @@ class PendingPayments:
                     used = (None if now <= e["valid_before"]
                             else authorization_used(self.rpc_url, e["from"], e["nonce"], e["valid_before"]))
                 except Exception as err:
-                    blocked = (f"{what}: its outcome is unknown, and the Base RPC ({self.rpc_url}) could not "
+                    blocked = (f"{what}: its outcome is unknown, and the Base RPC at {_host_only(self.rpc_url)} could not "
                                f"check it ({type(err).__name__}). Set BASE_RPC_URL to a working Base RPC")
                     break
                 if used is None:
