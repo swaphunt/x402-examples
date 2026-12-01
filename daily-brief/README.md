@@ -37,7 +37,9 @@ set -a; . ../.env; set +a        # load settings into the environment
 .venv/bin/python brief.py --pay  # pays $0.013, writes and delivers the brief
 ```
 
-Before paying, the script checks that the run total stays under `MAX_SPEND_USD` (default $0.10) and that the LLM is usable. Each payment is locked to the amount, network and `payTo` address shown in the dry run: if the server asks for anything else, the script refuses to pay.
+Before paying, the script checks that the run total stays under `MAX_SPEND_USD` (default $0.10) and that the LLM is usable. Each payment is locked to the amount, network and `payTo` address shown in the dry run, the amount may not exceed the endpoint's advertised price (fixed in `brief.py`), and only SwapHunt's own address is paid (`x402_guard.py`): if the server asks for anything else, the script refuses to pay.
+
+If a payment's outcome is unknown (timeout, lost response), the script stops, and a rerun signs nothing new until the outcome is known. Once the authorization has expired (at most a few minutes), the rerun asks the USDC contract on Base whether it was used (`BASE_RPC_URL`, default `https://mainnet.base.org`, read-only). If it was, that endpoint was paid but its data was lost: the rerun pays nothing and says so, and the next run pays as usual. The journal is `.x402-pending.json` next to `brief.py` (or `X402_PENDING_FILE`).
 
 ## Settings
 

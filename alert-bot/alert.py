@@ -4,6 +4,10 @@ Dry run by default: shows the price per check and the expected cost per day, the
 Pass --pay (or X402_PAY=1) to start polling. --once does a single check (for cron).
 The last state (past the threshold or not) is kept in a small file, so --once runs from
 cron alert only on a new crossing.
+
+Each check pays at most the advertised price, in USDC on Base, to SwapHunt's own address. A check whose
+payment outcome is unknown (timeout, lost response) stops new payments until it is reconciled, so a
+retry never pays twice (x402_guard.py, next to this file).
 """
 import asyncio
 import json
@@ -13,14 +17,16 @@ import time
 
 import httpx
 from eth_account import Account
-from x402 import x402Client
-from x402.http import decode_payment_required_header
+from x402.http import decode_payment_required_header, decode_payment_response_header
 from x402.http.clients import x402HttpxClient
 from x402.mechanisms.evm import EthAccountSigner
-from x402.mechanisms.evm.exact.register import register_exact_evm_client
 from x402.schemas.errors import NoMatchingRequirementsError
 
-URL = "https://x402.swaphunt.dev/v1/tools/price"
+from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal
+
+BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
+URL = BASE + "/v1/tools/price"
+PRICE = 5000  # the advertised price per check in USDC atomic units ($0.005, docs/endpoints.md)
 ASSET = os.getenv("ALERT_ASSET") or "BTC"
 BELOW = float(os.environ["ALERT_BELOW"]) if os.getenv("ALERT_BELOW") else None
 ABOVE = float(os.environ["ALERT_ABOVE"]) if os.getenv("ALERT_ABOVE") else None
@@ -28,9 +34,9 @@ INTERVAL_MIN = float(os.getenv("ALERT_INTERVAL_MIN") or "15")
 MAX_SPEND = float(os.getenv("MAX_SPEND_USD") or "0.10")
 PAY = "--pay" in sys.argv or os.getenv("X402_PAY") == "1"
 ONCE = "--once" in sys.argv
-STATE_FILE = os.path.expanduser(os.getenv("ALERT_STATE_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".alert-state.json"))
-BASE_MAINNET = "eip155:8453"
-USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE_FILE = os.path.expanduser(os.getenv("ALERT_STATE_FILE") or os.path.join(HERE, ".alert-state.json"))
+PENDING = PendingPayments(os.getenv("X402_PENDING_FILE") or os.path.join(HERE, ".x402-pending.json"))
 
 
 def stop(msg: str) -> None:
@@ -39,28 +45,45 @@ def stop(msg: str) -> None:
 
 
 def quote():
-    """Unpaid request -> 402. Returns the USDC-on-Base payment option."""
+    """Unpaid request -> 402. Returns the payment option this bot would sign (USDC on Base, to SwapHunt)."""
     r = httpx.get(URL, params={"asset": ASSET}, timeout=30)
     if r.status_code != 402:
         stop(f"expected 402, got {r.status_code}")
-    for req in decode_payment_required_header(r.headers["PAYMENT-REQUIRED"]).accepts:
-        if req.network == BASE_MAINNET and req.asset.lower() == USDC_ON_BASE:
-            return req
-    stop("no USDC payment on Base offered")
+    accepts = decode_payment_required_header(r.headers["PAYMENT-REQUIRED"]).accepts
+    reasons = [refusal(req, PRICE) for req in accepts]
+    if None not in reasons:
+        stop(f"Not paying: {reasons[0]}.")
+    return accepts[reasons.index(None)]
 
 
-async def pay_and_fetch(q) -> dict:
-    """Pay exactly the quoted amount (asset, network, payTo locked) and return the price data."""
-    client = x402Client().set_spend_controls({"max_amount_per_payment": f"${int(q.amount) / 1e6:.6f}"})
-    client.register_policy(lambda version, reqs: [
-        r for r in reqs if r.amount == q.amount and r.network == q.network
-        and r.asset.lower() == q.asset.lower() and r.pay_to.lower() == q.pay_to.lower()])
-    register_exact_evm_client(client, EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"])))
-    async with x402HttpxClient(client, timeout=60) as http:
-        r = await http.get(URL, params={"asset": ASSET})
-    if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code}")
-    return r.json()
+class Unknown(Exception):
+    """A payment was signed and its outcome is unknown."""
+
+
+class NotSigned(Exception):
+    """Nothing was signed, so nothing was paid."""
+
+
+async def pay_and_fetch(q, key: str) -> dict:
+    """Pay exactly the quoted amount (at most the advertised price, to SwapHunt) and return the price data."""
+    entry, notes = PENDING.begin(key)  # PaymentBlocked: nothing signed
+    for note in notes:
+        print(note, file=sys.stderr)
+    r, settled, error = None, False, None
+    try:
+        client = guarded_client(EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"])), PRICE, PENDING, entry,
+                                quote=q)
+        async with x402HttpxClient(client, timeout=60) as http:
+            r = await http.get(URL, params={"asset": ASSET})
+        receipt = r.headers.get("PAYMENT-RESPONSE")
+        settled = r.status_code == 200 and bool(receipt) and decode_payment_response_header(receipt).success
+    except Exception as e:
+        error = e
+    if PENDING.finish(entry, settled):
+        raise Unknown("the outcome is unknown")
+    if not settled:  # the journal shows nothing was signed
+        raise NotSigned(f"{type(error).__name__}: {error}" if error else f"HTTP {r.status_code}") from error
+    return r.json()  # paid: if this fails, the payment still counts
 
 
 def telegram(text: str) -> bool:
@@ -116,6 +139,8 @@ def main() -> None:
     for var in ("PRIVATE_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
         if not os.getenv(var):
             stop(f"Set {var}.")
+    if PRICE / 1e6 > MAX_SPEND:
+        stop(f"One check costs ${PRICE / 1e6:.3f}, more than MAX_SPEND_USD={MAX_SPEND:g}. Not paying.")
 
     state_rule = f"{ASSET} {rule}"  # a changed asset or threshold starts fresh
     spent, alerted = 0.0, load_alerted(state_rule)
@@ -125,15 +150,30 @@ def main() -> None:
         if spent + price > MAX_SPEND:
             stop(f"Stopping: next check would bring spending to ${spent + price:.3f}, over MAX_SPEND_USD={MAX_SPEND:g}.")
         spent += price  # counted before paying; released only if nothing was signed
+        # One check per interval slot is one call: a rerun in the same slot is a retry of it.
+        key = f"GET /v1/tools/price?asset={ASSET} slot {int(time.time() // (INTERVAL_MIN * 60))}"
+        failed = True
         try:
-            data = asyncio.run(pay_and_fetch(q))
-        except Exception as e:
-            if isinstance(e, NoMatchingRequirementsError) or isinstance(e.__cause__, NoMatchingRequirementsError):
-                spent -= price
-                print(f"Not paid: price or terms changed ({e})", file=sys.stderr)
+            data = asyncio.run(pay_and_fetch(q, key))
+        except PaymentBlocked as e:
+            spent -= price
+            print(f"Not paid: {e}.", file=sys.stderr)
+        except Unknown:
+            print(f"Possibly paid ${price:.3f}, no data: the outcome is unknown. No new check is paid until it is "
+                  f"reconciled (automatically, once the authorization has expired). Journal: {PENDING.path}",
+                  file=sys.stderr)
+        except NotSigned as e:
+            spent -= price
+            cause = e.__cause__
+            if isinstance(cause, NoMatchingRequirementsError) or isinstance(getattr(cause, "__cause__", None),
+                                                                            NoMatchingRequirementsError):
+                print(f"Not paid: price or terms changed ({cause})", file=sys.stderr)
             else:
-                print(f"Possibly paid ${price:.3f}, no data: {type(e).__name__}", file=sys.stderr)
+                print(f"Not paid: {e}", file=sys.stderr)
+        except Exception as e:  # paid, but the response could not be read: it stays counted
+            print(f"Paid ${price:.3f}, but the response could not be read: {type(e).__name__}", file=sys.stderr)
         else:
+            failed = False
             message = crossed(data["price"])
             stamp = time.strftime("%Y-%m-%d %H:%M")
             print(f"{stamp}  {ASSET} ${data['price']:,.2f}  paid ${price:.3f}  run total ${spent:.3f}"
@@ -146,6 +186,8 @@ def main() -> None:
             save_alerted(state_rule, alerted)
         if ONCE:
             print(f"This run cost ${spent:.3f}.")
+            if failed:
+                sys.exit(1)  # cron sees the failure
             return
         time.sleep(INTERVAL_MIN * 60)
 

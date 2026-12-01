@@ -127,11 +127,15 @@ The server runs with [uv](https://docs.astral.sh/uv/)'s `uvx`, which downloads i
 | `PRIVATE_KEY_FILE` | | Optional, only needed to pay. Path to a file with the wallet's private key (recommended). |
 | `PRIVATE_KEY` | | Optional, only needed to pay. The key itself, if you prefer an environment variable. |
 | `MAX_SPEND_USD` | `0.10` | Spending cap for the session (one server process). Calls beyond it are refused, not paid. |
-| `PAYTO_ALLOWLIST` | any | Comma-separated addresses the server may pay. A quote to any other `payTo` is refused before anything is signed. |
+| `PAYTO_ALLOWLIST` | SwapHunt's address | Comma-separated addresses the server may pay. A quote to any other `payTo` is refused before anything is signed. Set but empty: no payment at all. |
+| `X402_PENDING_FILE` | `~/.local/state/swaphunt-mcp/pending-payments.json` | Journal of signed payments whose outcome is not known yet (see below). |
+| `BASE_RPC_URL` | `https://mainnet.base.org` | Base JSON-RPC, used read-only to reconcile a payment with an unknown outcome. |
 
-Each payment is also locked to the price, asset (USDC), network (Base) and `payTo` address the API quoted for that call, and a tool refuses to pay more than the advertised price. The advertised price comes from the API's price list at `/.well-known/x402` (fetched on the first paid call and again after an hour), so a price change needs no new release. If the list cannot be fetched, the price built into this release (the one in the tool description) is the limit. A call that costs more than `MAX_SPEND_USD` on its own is refused as well. If a call fails after the payment was sent, it still counts against the cap and is reported as "possibly paid".
+Each payment is also locked to the price, asset (USDC), network (Base) and `payTo` address the API quoted for that call, and a tool refuses to pay more than the advertised price. The advertised price comes from the API's price list at `/.well-known/x402` (fetched on the first paid call and again after an hour), so a price change needs no new release. If the list cannot be fetched, the price built into this release (the one in the tool description) is the limit. A call that costs more than `MAX_SPEND_USD` on its own is refused as well, and so is a 402 with `paymentFlow` `upfront` or `escrow` (they settle before the data is sent).
 
-`PAYTO_ALLOWLIST` adds a check you control: the server pays only addresses on your list. A dry run shows the address a call would pay (`pay_to`), so you can copy it from there. On 2026-11-09 SwapHunt's 402 responses on Base asked for payment to `0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`. If SwapHunt ever changes its address, calls are refused until you update the list, which is the point.
+The server pays only SwapHunt's own address, `0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`, unless you set `PAYTO_ALLOWLIST`. A dry run shows the address a call would pay (`pay_to`). If SwapHunt ever changes its address, calls are refused until you update the list (or the server), which is the point.
+
+**No double payment.** Every signed payment is written to `X402_PENDING_FILE` before it is sent and removed when the API confirms it. If a call fails after signing (timeout, lost response), the result says "possibly paid", it counts against the cap, and no new payment is signed, in this session or after a restart, until the outcome is known. That happens automatically: once the authorization has expired on Base (at most a few minutes), the server asks the USDC contract whether it was used. If it was, the retry of that call returns "was settled" and pays nothing; if not, nothing was paid and calls go on as usual. Two identical calls at the same time pay once. If the API offers the `payment-identifier` extension, each payment carries an id that stays the same across attempts at the same call.
 
 ## Claude Code
 
@@ -140,7 +144,6 @@ claude mcp add swaphunt \
   --env X402_PAY=1 \
   --env PRIVATE_KEY_FILE=$HOME/.swaphunt-wallet.key \
   --env MAX_SPEND_USD=0.25 \
-  --env PAYTO_ALLOWLIST=0xD6b585DD2F48263D08FB75EA28c1598d845d23a8 \
   -- uvx swaphunt-mcp
 ```
 
@@ -169,8 +172,7 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
       "env": {
         "X402_PAY": "1",
         "PRIVATE_KEY_FILE": "/home/you/.swaphunt-wallet.key",
-        "MAX_SPEND_USD": "0.25",
-        "PAYTO_ALLOWLIST": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8"
+        "MAX_SPEND_USD": "0.25"
       }
     }
   }
@@ -204,7 +206,13 @@ Dry run (no `X402_PAY=1`):
 When the quote asks for an address that is not in `PAYTO_ALLOWLIST` (nothing is signed):
 
 ```json
-{"error": "Refused: /v1/market/fear-greed asks for payment to 0x..., which is not in PAYTO_ALLOWLIST. Nothing was signed or paid."}
+{"error": "Refused: /v1/market/fear-greed asks for payment to 0x..., which is not in PAYTO_ALLOWLIST (SwapHunt's own address unless you set it). Nothing was signed or paid."}
+```
+
+When an earlier payment's outcome is still unknown (nothing is signed):
+
+```json
+{"error": "Not paid: an earlier payment of $0.005 for GET /v1/market/fear-greed?: its outcome is unknown, and it can still settle until 2026-12-01 18:05:00 UTC. Nothing new is signed before it is reconciled."}
 ```
 
 When the cap is reached:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (unreleased)
+
+- Changed: only SwapHunt's own address (`0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`) is paid by default. `PAYTO_ALLOWLIST` replaces that list; set but empty, nothing is paid. Before, an unset `PAYTO_ALLOWLIST` allowed any `payTo` the API quoted.
+- Added: no double payment. Every signed payment is journaled (`X402_PENDING_FILE`) until the API confirms it. A payment with an unknown outcome (timeout, lost response) blocks new payments, also across restarts, until it has expired on Base and the USDC contract says whether it was used (`BASE_RPC_URL`, read-only). The retry of a call that turns out to be paid pays nothing. Two identical calls at the same time pay once.
+- Added: the `payment-identifier` extension is sent when the API declares it, with the same id across attempts at the same call.
+- Changed: a 402 with `paymentFlow` `upfront` or `escrow` is refused (they settle before the data is sent); x402 v1 requirements are never signed; the client registers Base only, not every EVM network.
+- A call that failed before anything was signed now says "Not paid" and no longer counts against the session cap.
+
 ## 0.8.3 (2026-11-22)
 
 - Changed: `server.json` and the README say that `PRIVATE_KEY_FILE` and `PRIVATE_KEY` are optional and only needed to pay (with `X402_PAY=1`). Both were already `isRequired: false`; without a key the server starts and every tool is a dry run. No code change.

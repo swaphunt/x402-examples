@@ -60,8 +60,10 @@ The official x402 client libraries ([Python](https://pypi.org/project/x402/), [T
 
 - **Use a dedicated wallet with a few dollars of USDC on Base mainnet. Never your main wallet.** The facilitator pays the gas, so the wallet only needs USDC.
 - **Dry run by default.** Every example shows what it would pay and stops. It only pays with `--pay` or `X402_PAY=1`.
-- **Spending cap.** Every example refuses to spend more than `MAX_SPEND_USD` per run (default $0.10) and prints what the run cost.
-- **Payee allowlist (MCP server).** With `PAYTO_ALLOWLIST` set, the MCP server pays only the addresses you list and refuses any other `payTo` before signing. See [mcp-server](mcp-server/README.md#settings).
+- **`--pay` spends real USDC on Base mainnet.** There is no testnet endpoint. The repository's tests run against a local fake API and a fake Base RPC, never real money.
+- **Never more than the advertised price.** Each call pays at most the endpoint's advertised price (fixed in the code, [docs/endpoints.md](docs/endpoints.md)), and every example refuses to spend more than `MAX_SPEND_USD` per run (default $0.10) and prints what the run cost.
+- **Only SwapHunt is paid.** A fixed payTo allowlist holds SwapHunt's own address; any other `payTo` is refused before signing, and an empty allowlist pays no one. Only exact USDC on Base is signed, never an `upfront` payment flow. The MCP server's list can be replaced with `PAYTO_ALLOWLIST` (see [mcp-server](mcp-server/README.md#settings)).
+- **Never twice for one call.** Every signed payment is journaled (`.x402-pending.json`, or `X402_PENDING_FILE`) until the API confirms it. If the outcome is unknown (timeout, lost response), no new payment is signed until it is reconciled: after the authorization expires, the USDC contract on Base says whether it was used (`BASE_RPC_URL`, read-only). The rules live in `x402_guard.py`, one identical copy per example folder.
 - **Never commit keys.** Put `PRIVATE_KEY` and API keys in `.env` (ignored by git), using [.env.example](.env.example) as the template.
 
 ## Links
