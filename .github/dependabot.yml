@@ -8,6 +8,7 @@ updates:
       - "/daily-brief"
       - "/mcp-server"
       - "/quickstart/python"
+      - "/tests"
     schedule:
       interval: "weekly"
       day: "monday"

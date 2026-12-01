@@ -24,7 +24,7 @@ Use a dedicated wallet with a few dollars of USDC on Base mainnet. Never your ma
 ```bash
 cd alert-bot
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --require-hashes -r requirements.txt
 cp ../.env.example ../.env    # fill in PRIVATE_KEY, TELEGRAM_*, ALERT_*
 ```
 

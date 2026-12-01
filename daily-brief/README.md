@@ -25,7 +25,7 @@ Use a dedicated wallet with a few dollars of USDC on Base mainnet. Never your ma
 ```bash
 cd daily-brief
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --require-hashes -r requirements.txt
 cp ../.env.example ../.env    # then fill in PRIVATE_KEY and the LLM / delivery settings
 ```
 

@@ -95,7 +95,7 @@ Requires Python 3.10+.
 ```bash
 cd python
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --require-hashes -r requirements.txt
 .venv/bin/python quickstart.py          # dry run
 .venv/bin/python quickstart.py --pay    # pays $0.005
 ```

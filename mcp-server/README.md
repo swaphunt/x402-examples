@@ -236,7 +236,7 @@ uv run swaphunt-mcp            # or: uv run swaphunt-mcp --check
 Tests run against a local fake API, with no money involved:
 
 ```bash
-pip install -r tests/requirements.txt
+pip install --require-hashes -r tests/requirements.txt
 python -m pytest tests -q
 ```
 

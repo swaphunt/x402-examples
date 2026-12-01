@@ -29,7 +29,7 @@ You need a wallet with a few dollars of USDC on Base mainnet (see [Security](#se
 git clone https://github.com/swaphunt/x402-examples.git
 cd x402-examples/quickstart/python
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install --require-hashes -r requirements.txt
 
 .venv/bin/python quickstart.py          # dry run: shows the price, pays nothing
 
@@ -64,6 +64,7 @@ The official x402 client libraries ([Python](https://pypi.org/project/x402/), [T
 - **Never more than the advertised price.** Each call pays at most the endpoint's advertised price (fixed in the code, [docs/endpoints.md](docs/endpoints.md)), and every example refuses to spend more than `MAX_SPEND_USD` per run (default $0.10) and prints what the run cost.
 - **Only SwapHunt is paid.** A fixed payTo allowlist holds SwapHunt's own address; any other `payTo` is refused before signing, and an empty allowlist pays no one. Only exact USDC on Base is signed, never an `upfront` payment flow. The MCP server's list can be replaced with `PAYTO_ALLOWLIST` (see [mcp-server](mcp-server/README.md#settings)).
 - **Never twice for one call.** Every signed payment is journaled (`.x402-pending.json`, or `X402_PENDING_FILE`) until the API confirms it. If the outcome is unknown (timeout, lost response), no new payment is signed until it is reconciled: after the authorization expires, the USDC contract on Base says whether it was used (`BASE_RPC_URL`, read-only). The rules live in `x402_guard.py`, one identical copy per example folder.
+- **Locked dependencies.** Signing runs in the same process as your key, so every Python dependency, transitive ones included, is pinned with sha256 hashes in `requirements.txt` and installed with `pip install --require-hashes`: pip refuses a package that differs from the one that was locked. Change `requirements.in` and run `scripts/lock_deps.sh` (needs [uv](https://docs.astral.sh/uv/)). The TypeScript quickstart is locked by `package-lock.json`.
 - **Never commit keys.** Put `PRIVATE_KEY` and API keys in `.env` (ignored by git), using [.env.example](.env.example) as the template.
 
 ## Links
