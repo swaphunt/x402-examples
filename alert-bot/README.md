@@ -50,13 +50,15 @@ set -a; . ../.env; set +a
 
 Running continuously at 15 minutes, the default cap of $0.10 lasts about 5 hours. Raise `MAX_SPEND_USD` for longer runs, or use cron with `--once`, where each run is capped on its own.
 
+Each check pays at most the advertised $0.005, only to SwapHunt's own address and only in USDC on Base (`x402_guard.py`). If a check's payment outcome is unknown (timeout, lost response), `--once` exits with status 1 and no new check is paid until the outcome is known: once the authorization has expired (at most a few minutes), the next check asks the USDC contract on Base whether it was used (`BASE_RPC_URL`, default `https://mainnet.base.org`, read-only) and then goes on. The journal is `.x402-pending.json` next to `alert.py` (or `X402_PENDING_FILE`).
+
 ## Expected output
 
 Dry run:
 
 ```
 Alert: BTC below $75,000, checked every 15 min via https://x402.swaphunt.dev/v1/tools/price
-Price per check: $0.001 USDC on eip155:8453, payTo 0x<swaphunt-address>
+Price per check: $0.005 USDC on eip155:8453, payTo 0x<swaphunt-address>
 Expected cost: $0.480 per day (96 checks), cap MAX_SPEND_USD=0.1 per run (about 20 checks)
 Dry run: nothing paid. Re-run with --pay to start polling.
 ```

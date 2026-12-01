@@ -24,3 +24,6 @@ dist/
 
 # alert-bot state
 .alert-state.json
+
+# Pending-payment journal (x402_guard.py) and its lock files
+.x402-pending.json*

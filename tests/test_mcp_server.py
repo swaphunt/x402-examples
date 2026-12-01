@@ -34,11 +34,14 @@ OTHER_PAY_TO = "0x000000000000000000000000000000000000dEaD"
 FREE_TOOLS = {"get_spending", "pm_fees"}  # local, never call the API
 REQUIRED_ARGS = {"is_this_a_breakout": {"level": 1.0}, "is_this_support": {"level": 1.0}}
 ENV_KEYS = ("FAKE_PRICE_FACTOR", "FAKE_PAY_TO", "FAKE_SWITCH_PAY_TO", "FAKE_STATUS", "X402_PAY", "PRIVATE_KEY",
-            "PRIVATE_KEY_FILE", "MAX_SPEND_USD", "PAYTO_ALLOWLIST", "SWAPHUNT_API_URL")
+            "PRIVATE_KEY_FILE", "MAX_SPEND_USD", "PAYTO_ALLOWLIST", "SWAPHUNT_API_URL", "BASE_RPC_URL",
+            "X402_PENDING_FILE")
+# Requests to anything but the local fake go to a dead proxy: the tests never reach the live API or Base.
+OFFLINE = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1"}
 
 
 @pytest.fixture()
-def api(monkeypatch):
+def api(monkeypatch, tmp_path):
     for k in ENV_KEYS:
         monkeypatch.delenv(k, raising=False)
     fake_swaphunt.reset()
@@ -46,6 +49,8 @@ def api(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     monkeypatch.setenv("SWAPHUNT_API_URL", url)
+    monkeypatch.setenv("BASE_RPC_URL", url + "/rpc")
+    monkeypatch.setenv("X402_PENDING_FILE", str(tmp_path / "pending.json"))
     yield url
     server.shutdown()
 
@@ -56,7 +61,7 @@ def key():
 
 
 def server_env(extra: dict | None = None) -> dict:
-    return {**os.environ, "PYTHONPATH": str(PKG / "src"), **(extra or {})}
+    return {**os.environ, "PYTHONPATH": str(PKG / "src"), **OFFLINE, **(extra or {})}
 
 
 async def _session(env: dict, calls: list[tuple[str, dict]]):
@@ -317,7 +322,8 @@ def test_versions_and_settings_agree():
     assert pkg["version"] == VERSION and pkg["identifier"] == pyproject["project"]["name"] == "swaphunt-mcp"
     assert 1 <= len(sj["description"]) <= 100  # registry schema limit
     env_names = {e["name"] for e in pkg["environmentVariables"]}
-    assert env_names == {"X402_PAY", "PRIVATE_KEY_FILE", "PRIVATE_KEY", "MAX_SPEND_USD", "PAYTO_ALLOWLIST"}
+    assert env_names == {"X402_PAY", "PRIVATE_KEY_FILE", "PRIVATE_KEY", "MAX_SPEND_USD", "PAYTO_ALLOWLIST",
+                         "X402_PENDING_FILE", "BASE_RPC_URL"}
     assert f"## {VERSION} " in (PKG / "CHANGELOG.md").read_text()
     readme = (PKG / "README.md").read_text()
     for name in env_names:

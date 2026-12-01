@@ -1,5 +1,5 @@
-# Tests the MCP server against a local fake API (tests/fake_swaphunt.py): no network to SwapHunt, no
-# money. Also builds the package with uv and runs the built wheel as uvx would. Publishes nothing;
+# Tests the MCP server and the payment safety of every example against a local fake API
+# (tests/fake_swaphunt.py, which also fakes the Base RPC): no network to SwapHunt or Base, no money. Also builds the package with uv and runs the built wheel as uvx would. Publishes nothing;
 # publishing is publish-mcp.yml, on an mcp-v* tag only.
 name: test
 
@@ -21,8 +21,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      # The TypeScript quickstart runs in tests/test_payment_safety.py too (node, locked deps, no install scripts).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22.18"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: quickstart/typescript
       - run: pip install -r tests/requirements.txt
-      - run: python -m pytest tests -q
+      - run: python -m pytest tests -q -rs
 
   package:
     runs-on: ubuntu-latest

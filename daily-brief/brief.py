@@ -2,6 +2,10 @@
 
 Dry run by default: shows what each endpoint costs and stops. Pass --pay (or X402_PAY=1) to pay.
 Configuration is read from environment variables; see ../.env.example and README.md.
+
+Each endpoint is paid at most its advertised price, in USDC on Base, to SwapHunt's own address. A payment
+whose outcome is unknown (timeout, lost response) stops new payments until it is reconciled, so a rerun
+never pays twice for the same endpoint (x402_guard.py, next to this file).
 """
 import asyncio
 import json
@@ -13,18 +17,18 @@ from email.message import EmailMessage
 
 import httpx
 from eth_account import Account
-from x402 import x402Client
 from x402.http import decode_payment_required_header, decode_payment_response_header
 from x402.http.clients import x402HttpxClient
 from x402.mechanisms.evm import EthAccountSigner
-from x402.mechanisms.evm.exact.register import register_exact_evm_client
 
-BASE = "https://x402.swaphunt.dev"
-ENDPOINTS = [  # (path, query params)
-    ("/v1/market/fear-greed/compare", {}),
-    ("/v1/market/halving", {"coin": "BTC"}),
-    ("/v1/context/session", {}),
-    ("/v1/context/weekend-liquidity", {}),
+from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal
+
+BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
+ENDPOINTS = [  # (path, query params, advertised price in USDC atomic units, see docs/endpoints.md)
+    ("/v1/market/fear-greed/compare", {}, 2000),
+    ("/v1/market/halving", {"coin": "BTC"}, 1000),
+    ("/v1/context/session", {}, 5000),
+    ("/v1/context/weekend-liquidity", {}, 5000),
 ]
 FEAR_GREED = "/v1/market/fear-greed/compare"
 ATTRIBUTION = "Data provided by Alternative.me Crypto Fear & Greed Index"
@@ -35,6 +39,7 @@ DEFAULT_MODELS = {"anthropic": "claude-haiku-5-5", "ollama": "qwen3.5:9b"}
 LLM_MODEL = os.getenv("LLM_MODEL") or DEFAULT_MODELS.get(LLM_PROVIDER, "")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 DELIVERY = os.getenv("DELIVERY", "stdout")  # stdout | telegram | discord | email
+PENDING = os.getenv("X402_PENDING_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".x402-pending.json")
 
 SYSTEM_PROMPT = (
     "You write a short daily crypto market brief in plain English for a busy reader. "
@@ -57,59 +62,62 @@ async def get_quotes() -> list:
     """Unpaid request to each endpoint -> 402 with the payment requirements. Nothing is paid here."""
     quotes = []
     async with httpx.AsyncClient(timeout=30) as http:
-        for path, params in ENDPOINTS:
+        for path, params, advertised in ENDPOINTS:
             r = await http.get(BASE + path, params=params)
             if r.status_code != 402:
                 stop(f"{path}: expected 402, got {r.status_code}")
             accepts = decode_payment_required_header(r.headers["PAYMENT-REQUIRED"]).accepts
-            q = next((a for a in accepts if a.network == BASE_MAINNET and a.asset.lower() == USDC_ON_BASE), None)
-            if q is None:
-                stop(f"{path}: no USDC payment on Base offered")
+            reasons = [refusal(a, advertised) for a in accepts]  # USDC on Base, SwapHunt, advertised price
+            if None not in reasons:
+                stop(f"{path}: not paying: {reasons[0]}")
+            q = accepts[reasons.index(None)]
             quotes.append(q)
             print(f"  {path:<32} ${usd(q):.3f}  {q.network}  payTo {q.pay_to}")
     return quotes
-
-
-BASE_MAINNET = "eip155:8453"
-USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"  # canonical USDC, 6 decimals
 
 
 def usd(req) -> float:
     return int(req.amount) / 1e6  # only valid for USDC, which get_quotes enforces
 
 
-def only_as_quoted(quote):
-    """Payment policy: accept only the exact amount, asset, network and payTo shown in the dry run."""
-    def policy(version, reqs):
-        return [r for r in reqs if r.amount == quote.amount and r.network == quote.network
-                and r.asset.lower() == quote.asset.lower() and r.pay_to.lower() == quote.pay_to.lower()]
-    return policy
-
-
 async def fetch_paid(quotes: list) -> tuple[dict, float]:
     """Pay for each endpoint, never letting the run total exceed MAX_SPEND_USD."""
     signer = EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"]))
+    pending = PendingPayments(PENDING)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     data, spent = {}, 0.0
-    for (path, params), quote in zip(ENDPOINTS, quotes):
+    for (path, params, advertised), quote in zip(ENDPOINTS, quotes):
         price = usd(quote)
         if spent + price > MAX_SPEND:
             stop(f"Stopping before {path}: ${spent + price:.3f} would exceed MAX_SPEND_USD={MAX_SPEND}.")
-        # A fresh client per call: capped at the budget left, and locked to the quoted terms,
-        # so a price or payTo change between dry run and payment is refused, not paid.
-        client = x402Client().set_spend_controls({"max_amount_per_payment": f"${MAX_SPEND - spent:.6f}"})
-        client.register_policy(only_as_quoted(quote))
-        register_exact_evm_client(client, signer)
+        # One endpoint per day is one call: a rerun the same day is a retry of it.
+        try:
+            entry, notes = pending.begin(f"GET {path} brief {today}")
+        except PaymentBlocked as e:
+            stop(f"Not paid: {e}.")
+        for note in notes:
+            print(f"  {note}")
+        # A fresh client per call: at most the advertised price, locked to the quoted terms, so a price or
+        # payTo change between dry run and payment is refused, not paid.
+        client = guarded_client(signer, advertised, pending, entry, quote=quote)
         print(f"  paying ${price:.3f} for {path} ...", end=" ", flush=True)
+        r, settled = None, False
         try:
             async with x402HttpxClient(client, timeout=60) as http:
                 r = await http.get(BASE + path, params=params)
-        except Exception as e:  # e.g. the terms changed since the dry run: refused, not paid
-            stop(f"not paid: {e}")
-        if r.status_code != 200:
-            stop(f"failed ({r.status_code}): {r.text[:200]}")
+            receipt = r.headers.get("PAYMENT-RESPONSE")
+            settled = r.status_code == 200 and bool(receipt) and decode_payment_response_header(receipt).success
+        except Exception as e:  # e.g. the terms changed since the dry run: refused before signing
+            error = f"{type(e).__name__}: {e}"
+        else:
+            error = f"HTTP {r.status_code}: {r.text[:200]}"
+        if pending.finish(entry, settled):
+            stop(f"possibly paid, no data ({error}): the outcome is unknown. Nothing new is signed until it is "
+                 f"reconciled (automatically, once the authorization has expired). Journal: {pending.path}")
+        if not settled:
+            stop(f"not paid: {error}")
         spent += price  # the policy guarantees this is the amount that was paid
-        tx = decode_payment_response_header(r.headers["PAYMENT-RESPONSE"]).transaction
-        print(f"ok (tx {tx[:10]}…)")
+        print(f"ok (tx {decode_payment_response_header(receipt).transaction[:10]}…)")
         data[path] = r.json()
     return data, spent
 

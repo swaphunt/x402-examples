@@ -2,7 +2,12 @@
 
 Dry run by default: tools report what a call would cost and return no data.
 Set X402_PAY=1 and PRIVATE_KEY (or PRIVATE_KEY_FILE) to pay. Spending is capped per session (server process) by MAX_SPEND_USD.
-PAYTO_ALLOWLIST (optional) limits which addresses the server may pay; anything else is refused before signing.
+Only SwapHunt's own payTo address is paid (PAYTO_ALLOWLIST replaces it; an empty list pays no one), only in
+USDC on Base, and never with paymentFlow "upfront"; anything else is refused before signing.
+
+No double payment: every signed payment is journaled (X402_PENDING_FILE) until the API confirms it. A payment
+with an unknown outcome blocks new payments until it is reconciled on Base (BASE_RPC_URL) after it expires,
+also across restarts, and two identical calls at the same time pay once. See x402_guard.py.
 
 Prices: the price a call may cost is read from the API's own price list, /.well-known/x402 on the same
 host (cached for an hour), so a price change needs no new release. A 402 that asks for more than that list
@@ -21,21 +26,22 @@ import sys
 import time
 from decimal import Decimal
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import pmfees
 from eth_account import Account
 from mcp.server import MCPServer
 from mcp.types import Icon, ToolAnnotations
-from x402 import x402Client
 
 from swaphunt_mcp import __version__
 from x402.http import decode_payment_required_header, decode_payment_response_header
 from x402.http.clients import x402HttpxClient
 from x402.mechanisms.evm import EthAccountSigner
-from x402.mechanisms.evm.exact.register import register_exact_evm_client
 from x402.schemas.errors import NoMatchingRequirementsError
+
+from swaphunt_mcp.x402_guard import (PAY_TO_ALLOWLIST as SWAPHUNT_ONLY, PaymentBlocked, PendingPayments,
+                                     guarded_client, refusal)
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 ICON_URL = "https://raw.githubusercontent.com/swaphunt/x402-examples/main/mcp-server/assets/icon-512.png"
@@ -48,16 +54,21 @@ if not os.getenv("PRIVATE_KEY") and os.getenv("PRIVATE_KEY_FILE"):
         os.environ["PRIVATE_KEY"] = f.read().strip()
 
 
-def _payto_allowlist() -> set[str]:
-    """Optional PAYTO_ALLOWLIST: comma-separated addresses the server may pay. Empty = any payTo."""
-    entries = [a.strip() for a in (os.getenv("PAYTO_ALLOWLIST") or "").split(",") if a.strip()]
+def _payto_allowlist() -> frozenset[str]:
+    """The addresses the server may pay. Unset: SwapHunt's own. PAYTO_ALLOWLIST (comma-separated) replaces
+    it; set but empty pays no one."""
+    if os.getenv("PAYTO_ALLOWLIST") is None:
+        return SWAPHUNT_ONLY
+    entries = [a.strip() for a in os.environ["PAYTO_ALLOWLIST"].split(",") if a.strip()]
     bad = [a for a in entries if not re.fullmatch(r"0x[0-9a-fA-F]{40}", a)]
     if bad:
         sys.exit(f"PAYTO_ALLOWLIST has an entry that is not an address: {bad[0]!r}")
-    return {a.lower() for a in entries}
+    return frozenset(a.lower() for a in entries)
 
 
 PAYTO_ALLOWLIST = _payto_allowlist()
+PENDING = PendingPayments(os.getenv("X402_PENDING_FILE") or os.path.join(
+    os.getenv("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "swaphunt-mcp", "pending-payments.json"))
 
 mcp = MCPServer(
     "swaphunt",
@@ -197,14 +208,6 @@ async def _quote(path: str, params: dict) -> Any:
     raise RuntimeError(f"{path} offers no USDC payment on Base")
 
 
-def _locked_to(quote):
-    """Payment policy: pay only exactly what was quoted, in that asset, on that network, to that address."""
-    def policy(version, reqs):
-        return [r for r in reqs if r.amount == quote.amount and r.network == quote.network
-                and r.asset.lower() == quote.asset.lower() and r.pay_to.lower() == quote.pay_to.lower()]
-    return policy
-
-
 def _refused_before_signing(e: BaseException) -> bool:
     """True only if the client rejected the payment terms, which happens before anything is signed.
 
@@ -236,8 +239,11 @@ async def call(path: str, advertised: float, **params: Any) -> dict:
         return {"error": f"Refused: {path} costs ${price:.3f}, more than MAX_SPEND_USD=${MAX_SPEND:g}. "
                          "Nothing was signed or paid."}
     if PAYTO_ALLOWLIST and quote.pay_to.lower() not in PAYTO_ALLOWLIST:
-        return {"error": f"Refused: {path} asks for payment to {quote.pay_to}, which is not in PAYTO_ALLOWLIST. "
-                         "Nothing was signed or paid."}
+        return {"error": f"Refused: {path} asks for payment to {quote.pay_to}, which is not in PAYTO_ALLOWLIST "
+                         "(SwapHunt's own address unless you set it). Nothing was signed or paid."}
+    why = refusal(quote, int(quote.amount), PAYTO_ALLOWLIST)  # empty allowlist, paymentFlow
+    if why:
+        return {"error": f"Refused: {path}: {why}. Nothing was signed or paid."}
     if not PAY:
         return {"dry_run": True, "would_cost_usd": price, "network": quote.network, "pay_to": quote.pay_to,
                 "note": "Dry run, nothing paid and no data. The user can set X402_PAY=1 to enable payments."}
@@ -246,52 +252,67 @@ async def call(path: str, advertised: float, **params: Any) -> dict:
             return {"error": f"Session spending cap reached: ${_spent:.3f} spent of MAX_SPEND_USD=${MAX_SPEND:g}; "
                              f"this call costs ${price:.3f}. Restart the server or raise MAX_SPEND_USD."}
         _spent += price  # reserve before paying so parallel calls can't overshoot
-    # The reservation is released only when it is certain nothing was signed. Any failure after
-    # the request starts (timeout, non-200, missing receipt) stays counted as possibly paid.
-    try:
-        client = x402Client().set_spend_controls({"max_amount_per_payment": f"${price:.6f}"})
-        client.register_policy(_locked_to(quote))
-        register_exact_evm_client(client, EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"])))
-    except Exception as e:
+        # Nothing new is signed while an earlier payment is unresolved or this same call is being paid.
+        try:
+            # In a thread: reconciling may ask the Base RPC, which must not block other tools.
+            entry, notes = await asyncio.to_thread(PENDING.begin, f"GET {path}?{urlencode(sorted(params.items()))}")
+        except PaymentBlocked as e:
+            _spent -= price
+            return {"error": f"Not paid: {e}."}
+        except Exception as e:
+            _spent -= price
+            return {"error": f"Not paid (payment journal {PENDING.path} unusable): {type(e).__name__}: {e}"}
+    extra = {"notes": notes} if notes else {}
+
+    async def release() -> None:
+        global _spent
         async with _lock:
             _spent -= price
-        return {"error": f"Not paid (wallet setup failed): {type(e).__name__}"}
+
+    # The session reservation is released only when it is certain nothing was signed. A signed payment
+    # without a confirmed settlement stays counted, and stays in the journal until it is reconciled.
+    try:
+        signer = EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"]))
+        client = guarded_client(signer, int(quote.amount), PENDING, entry, quote=quote, allowlist=PAYTO_ALLOWLIST)
+    except Exception as e:
+        PENDING.finish(entry, settled=False)
+        await release()
+        return {"error": f"Not paid (wallet setup failed): {type(e).__name__}", **extra}
+    r, receipt, error = None, None, None
     try:
         async with x402HttpxClient(client, timeout=60, headers=HEADERS) as http:
             r = await http.get(BASE + path, params=params)
+        receipt = r.headers.get("PAYMENT-RESPONSE")
     except Exception as e:
-        if _refused_before_signing(e):
-            async with _lock:
-                _spent -= price
-            return {"error": f"Not paid: the payment terms changed since the quote ({e})"}
-        return {"error": f"Possibly paid ${price:.3f}, no data: {type(e).__name__}: {str(e)[:150]}. "
-                         "Counted against the session cap; check the wallet on basescan.org."}
-    receipt = r.headers.get("PAYMENT-RESPONSE")
-    nc = _not_covered(r)
-    if nc is not None and not receipt:
-        # Coverage changed between quote and call. Only give the reservation back when it is certain
-        # nothing was signed: the final request carried no payment header. If a payment was signed,
-        # the API still does not settle on errors, but keep it counted against the cap to be safe.
-        sent = getattr(r, "request", None)
-        signed = sent is not None and any(h in sent.headers for h in ("payment-signature", "x-payment"))
-        if not signed:
-            async with _lock:
-                _spent -= price
-            return _not_covered_result(nc)
-        result = _not_covered_result(nc)
-        result["charged"] = "unlikely"
-        result["message"] = (f"{nc.get('message', 'This coin is not covered.')} A payment was signed, but the API "
-                             "does not settle on errors. It stays counted against the session cap to be safe. "
-                             "Retry with one of the covered coins.")
+        error = e
+    try:
+        settled = (r is not None and r.status_code == 200 and bool(receipt)
+                   and decode_payment_response_header(receipt).success)
+    except Exception:  # an unreadable receipt is no confirmation
+        settled = False
+    if PENDING.finish(entry, settled):
+        what = f"HTTP {r.status_code}" if r is not None else f"{type(error).__name__}: {str(error)[:150]}"
+        result = {"error": f"Possibly paid ${price:.3f}, no data: {what}. Counted against the session cap. The "
+                           "outcome is unknown, so no new payment is signed until it is reconciled (automatically, "
+                           "once the authorization has expired); check the wallet on basescan.org.", **extra}
+        nc = _not_covered(r) if r is not None else None
+        if nc is not None:  # coverage changed between quote and call; the API does not settle on errors
+            result.update(_not_covered_result(nc), charged="unlikely", error=result["error"])
         return result
-    tx = decode_payment_response_header(receipt).transaction if receipt else None
-    tx_link = f"https://basescan.org/tx/{tx}" if tx else None
-    if r.status_code != 200:
-        return {"error": f"Possibly paid ${price:.3f}, no data: HTTP {r.status_code}. Counted against the session cap.",
-                "tx": tx_link}
+    if not settled:  # nothing was signed
+        await release()
+        if error is not None:
+            if _refused_before_signing(error):
+                return {"error": f"Not paid: the payment terms changed since the quote ({error})", **extra}
+            return {"error": f"Not paid: {type(error).__name__}: {str(error)[:150]}", **extra}
+        nc = _not_covered(r)
+        if nc is not None:
+            return _not_covered_result(nc)
+        return {"error": f"Not paid: HTTP {r.status_code}.", **extra}
+    tx = decode_payment_response_header(receipt).transaction
     _calls += 1
     return {"data": r.json(), "cost_usd": price, "session_spent_usd": round(_spent, 6),
-            "session_remaining_usd": round(MAX_SPEND - _spent, 6), "tx": tx_link}
+            "session_remaining_usd": round(MAX_SPEND - _spent, 6), "tx": f"https://basescan.org/tx/{tx}", **extra}
 
 
 def paid(price: float, summary: str):
@@ -642,8 +663,7 @@ def main() -> None:
         if PAY and not os.getenv("PRIVATE_KEY"):
             sys.exit("X402_PAY=1 needs PRIVATE_KEY or PRIVATE_KEY_FILE (a dedicated wallet with a few dollars of USDC on Base).")
         if PAY and not PAYTO_ALLOWLIST:
-            print("swaphunt-mcp: PAYTO_ALLOWLIST is not set, so any payTo address the API quotes can be paid "
-                  "(still capped by MAX_SPEND_USD).", file=sys.stderr)
+            print("swaphunt-mcp: PAYTO_ALLOWLIST is set but empty, so no payment will be made.", file=sys.stderr)
         mcp.run()  # stdio
 
 

@@ -3,7 +3,7 @@
   "name": "io.github.swaphunt/swaphunt-mcp",
   "title": "SwapHunt crypto market context",
   "description": "Hyperliquid prices, regime, vol, funding, FOMO checks (x402, USDC); free Kalshi/Polymarket fees",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "websiteUrl": "https://x402.swaphunt.dev/docs",
   "repository": {
     "url": "https://github.com/swaphunt/x402-examples",
@@ -24,7 +24,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "swaphunt-mcp",
-      "version": "0.8.3",
+      "version": "0.9.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -54,7 +54,19 @@
         },
         {
           "name": "PAYTO_ALLOWLIST",
-          "description": "Comma-separated addresses the server may pay; any other payTo is refused before signing",
+          "description": "Comma-separated addresses the server may pay (default: SwapHunt's own); any other payTo is refused before signing, and an empty list pays no one",
+          "isRequired": false
+        },
+        {
+          "name": "X402_PENDING_FILE",
+          "description": "Journal of signed payments whose outcome is not known yet, so a retry never pays twice",
+          "default": "~/.local/state/swaphunt-mcp/pending-payments.json",
+          "isRequired": false
+        },
+        {
+          "name": "BASE_RPC_URL",
+          "description": "Base JSON-RPC used only to reconcile a payment with an unknown outcome (read-only)",
+          "default": "https://mainnet.base.org",
           "isRequired": false
         }
       ]
