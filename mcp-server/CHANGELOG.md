@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-04)
 
 - Changed: the server instructions say that `pm_fees` and `get_spending` are free and local, and that without `X402_PAY=1` every paid tool is a dry run that pays nothing. Before, they said every tool except `get_spending` costs USDC.
 - Added: every tool parameter has a description in the input schema (e.g. `symbol`, `price_type`, `period`, `level`), so agents no longer see bare names.
