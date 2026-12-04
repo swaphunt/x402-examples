@@ -8,6 +8,16 @@ The examples pay on Base. Every endpoint has the same price on all four networks
 
 These examples get you from zero to a paid call in a few minutes, and show how to build on it.
 
+## MCP server (swaphunt-mcp)
+
+This repo also holds **swaphunt-mcp**, an MCP server for Claude Desktop, Claude Code, Cursor and other MCP clients: 30 SwapHunt market tools, paid per call in USDC on Base with a session spending cap, plus `pm_fees`, a free local fee calculator for Kalshi and Polymarket. Without `X402_PAY=1` it is a dry run that pays nothing.
+
+```bash
+uvx swaphunt-mcp            # needs uv: https://docs.astral.sh/uv/
+```
+
+Setup per client, settings, the tool list with prices and the hosted free trial: **[mcp-server/README.md](mcp-server/README.md)**. Package: [swaphunt-mcp on PyPI](https://pypi.org/project/swaphunt-mcp/).
+
 ## Examples
 
 | Example | Language | What it does | Cost per run |
