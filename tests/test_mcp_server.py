@@ -137,6 +137,33 @@ def test_tool_descriptions_say_when_to_use_and_use_one_name_per_argument(api):
         assert not old, (t.name, old)
 
 
+def test_instructions_say_which_tools_are_free_and_that_dry_run_pays_nothing(api):
+    init, _, _ = mcp_run({}, [])
+    text = init.instructions
+    assert "Every tool except get_spending" not in text
+    assert "pm_fees and get_spending are free" in text
+    assert "X402_PAY=1" in text and "dry run" in text and "pays nothing" in text
+
+
+def test_every_parameter_has_a_description(api):
+    _, tools, _ = mcp_run({}, [])
+    for t in tools:
+        for name, spec in t.input_schema.get("properties", {}).items():
+            assert len(spec.get("description", "").strip()) >= 10, f"{t.name}.{name} has no description"
+
+
+def test_descriptions_do_not_mislead_the_agent(api):
+    _, tools, _ = mcp_run({}, [])
+    desc = {t.name: t.description for t in tools}
+    pm = next(t for t in tools if t.name == "pm_fees")
+    assert "contracts is the number of contracts; if the user gives a USD amount, contracts = USD / price" in desc["pm_fees"]
+    assert "not dollars" in pm.input_schema["properties"]["contracts"]["description"]
+    assert desc["get_market_regime"].startswith("Use when the user asks whether BTC (Bitcoin only")
+    assert "does not assess resistance" in desc["is_this_support"]
+    assert "stops" not in desc["get_expected_move"] and "not a forecast" in desc["get_expected_move"]
+    assert "costs less" in desc["get_price"] and "Cheaper than get_price, also for one coin" in desc["get_prices"]
+
+
 def test_tools_and_server_identify_themselves(api):
     init, tools, (spending,) = mcp_run({}, [("get_spending", {})])
     assert init.server_info.name == "swaphunt" and init.server_info.version == VERSION

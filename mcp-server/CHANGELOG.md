@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1 (2026-12-04)
+
+- Changed: the server instructions say that `pm_fees` and `get_spending` are free and local, and that without `X402_PAY=1` every paid tool is a dry run that pays nothing. Before, they said every tool except `get_spending` costs USDC.
+- Added: every tool parameter has a description in the input schema (e.g. `symbol`, `price_type`, `period`, `level`), so agents no longer see bare names.
+- Changed: `pm_fees` says that `contracts` is a number of contracts, and only a USD amount is converted with USD / price.
+- Changed: clearer descriptions: `get_market_regime` says BTC only up front, `is_this_support` says it does not assess resistance, `get_expected_move` no longer mentions stops, and `get_price` points to `get_prices`, which costs less also for one coin.
+- Docs: Cursor setup, Base-only payment note and an MCP section at the top of the repo README (Glama shows that README).
+
 ## 0.9.0 (2026-12-01)
 
 - Changed: only SwapHunt's own address (`0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`) is paid by default. `PAYTO_ALLOWLIST` replaces that list; set but empty, nothing is paid. Before, an unset `PAYTO_ALLOWLIST` allowed any `payTo` the API quoted.

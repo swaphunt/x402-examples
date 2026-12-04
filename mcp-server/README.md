@@ -84,7 +84,7 @@ Free and local: computed by [pmfees](https://github.com/swaphunt/pmfees) inside 
 |---|---|
 | `platform` | `kalshi`, `polymarket-us` or `polymarket` (polymarket.com) |
 | `price` | Contract price in dollars, 0 < price < 1 |
-| `contracts` | Order size: whole contracts on Kalshi, steps of 0.01 on Polymarket US, up to 6 decimals on polymarket.com |
+| `contracts` | Number of contracts, not dollars (for a USD amount: contracts = USD / price, e.g. $100 at 0.40 = 250). Order size: whole contracts on Kalshi, steps of 0.01 on Polymarket US, up to 6 decimals on polymarket.com |
 | `side` | `taker` (default) or `maker` |
 | `direction` | `buy` (default) or `sell`; the break-even exit is the opposite order |
 | `category` | Required for `polymarket`: Crypto, Sports, Economics, Culture, Weather, Other, Combos, Finance, Politics, Mentions, Tech, Geopolitics |
@@ -133,6 +133,8 @@ The server runs with [uv](https://docs.astral.sh/uv/)'s `uvx`, which downloads i
 
 Each payment is also locked to the price, asset (USDC), network (Base) and `payTo` address the API quoted for that call, and a tool refuses to pay more than the advertised price. The advertised price comes from the API's price list at `/.well-known/x402` (fetched on the first paid call and again after an hour), so a price change needs no new release. If the list cannot be fetched, the price built into this release (the one in the tool description) is the limit. A call that costs more than `MAX_SPEND_USD` on its own is refused as well, and so is a 402 with `paymentFlow` `upfront` or `escrow` (they settle before the data is sent).
 
+**Base only.** The API accepts USDC on Base, Polygon, Arbitrum and Solana at the same price, but this server pays on Base only: it picks the USDC-on-Base option from each 402 and refuses a quote without one. To pay on another network, call the API directly with an x402 client for that network (see the [endpoint docs](../docs/endpoints.md)).
+
 The server pays only SwapHunt's own address, `0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`, unless you set `PAYTO_ALLOWLIST`. A dry run shows the address a call would pay (`pay_to`). If SwapHunt ever changes its address, calls are refused until you update the list (or the server), which is the point.
 
 **No double payment.** Every signed payment is written to `X402_PENDING_FILE` before it is sent and removed when the API confirms it. If a call fails after signing (timeout, lost response), the result says "possibly paid", it counts against the cap, and no new payment is signed, in this session or after a restart, until the outcome is known. That happens automatically: once the authorization has expired on Base (at most a few minutes), the server asks the USDC contract whether it was used. If it was, the retry of that call returns "was settled" and pays nothing; if not, nothing was paid and calls go on as usual. Two identical calls at the same time pay once. If the API offers the `payment-identifier` extension, each payment carries an id that stays the same across attempts at the same call.
@@ -180,6 +182,29 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
 ```
 
 If Claude Desktop can't find `uvx`, use its full path (`which uvx` on macOS/Linux, `where uvx` on Windows).
+
+## Cursor
+
+Add this to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` in a project, then restart Cursor or enable the server under Settings → MCP:
+
+```json
+{
+  "mcpServers": {
+    "swaphunt": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["swaphunt-mcp"],
+      "env": {
+        "X402_PAY": "1",
+        "PRIVATE_KEY_FILE": "/home/you/.swaphunt-wallet.key",
+        "MAX_SPEND_USD": "0.25"
+      }
+    }
+  }
+}
+```
+
+Leave out the `env` block for a dry run. As with Claude Desktop, use the full path to `uvx` if Cursor can't find it.
 
 ## What a tool call returns
 
