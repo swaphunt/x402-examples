@@ -75,7 +75,7 @@ mcp = MCPServer(
     "swaphunt",
     title="SwapHunt crypto market context",
     version=__version__,
-    website_url="https://x402.swaphunt.dev/docs",
+    website_url="https://swaphunt.dev/agents",
     icons=[Icon(src=ICON_URL, mime_type="image/png", sizes=["512x512"])],
     instructions=(
         "Crypto market context: the Fear & Greed Index (current, compared and history), the "
