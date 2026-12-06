@@ -4,7 +4,7 @@
   "title": "SwapHunt crypto market context",
   "description": "Hyperliquid prices, regime, vol, funding, FOMO checks (x402, USDC); free Kalshi/Polymarket fees",
   "version": "0.9.1",
-  "websiteUrl": "https://x402.swaphunt.dev/docs",
+  "websiteUrl": "https://swaphunt.dev/agents",
   "repository": {
     "url": "https://github.com/swaphunt/x402-examples",
     "source": "github",

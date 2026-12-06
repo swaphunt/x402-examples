@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://x402.swaphunt.dev/docs"
+Homepage = "https://swaphunt.dev/agents"
 Source = "https://github.com/swaphunt/x402-examples/tree/main/mcp-server"
 Issues = "https://github.com/swaphunt/x402-examples/issues"
 
