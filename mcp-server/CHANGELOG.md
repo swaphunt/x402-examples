@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2 (2026-12-10)
+
+- Fixed: 9 of 30 tool descriptions showed the prices from SwapHunt's price test, which ended on 2026-12-09, not the live prices: `get_fear_greed`, `get_price`, `get_trading_session` and `get_weekend_liquidity` $0.001 (were $0.005), `get_market_regime` and `get_volatility` $0.002 (were $0.010), `get_funding_rates`, `get_coin_strength` and `get_momentum_rank` $0.003 (were $0.015). Payments were not affected: the limit comes from the API's live price list.
+- Changed: the built-in prices live in one file, `prices.json`, written by `scripts/snapshot_402.py` from the live 402s together with the test fixture. Tool descriptions and the fallback limit both read it, so they can no longer disagree.
+- Changed: `get_price` and `get_prices` no longer say which one costs less (it stopped being true); a test rejects price comparisons in descriptions.
+- Changed: `--check` also compares each description with the live price list, not only the live 402.
+- Added: `tests/test_live_prices.py` fails when a description differs from the live 402 or the live price list (CI job `live-prices`, on every PR and weekly).
+
 ## 0.9.1 (2026-12-04)
 
 - Changed: the server instructions say that `pm_fees` and `get_spending` are free and local, and that without `X402_PAY=1` every paid tool is a dry run that pays nothing. Before, they said every tool except `get_spending` costs USDC.

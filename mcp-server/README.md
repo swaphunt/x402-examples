@@ -22,12 +22,12 @@ No install and no wallet: add `https://api.swaphunt.dev/mcp` as a remote MCP ser
 |---|---|---|
 | `get_spending` | free | What the session has spent and how much budget is left |
 | `pm_fees` | free, local | Trading fee for one order on Kalshi, Polymarket US or polymarket.com, fee as % of trade value, break-even exit price, rates `as_of` (and Kalshi's fee schedule version). See [Prediction market fees](#prediction-market-fees-pm_fees) |
-| `get_fear_greed` | $0.005 | Crypto Fear & Greed Index (0-100) with its label |
+| `get_fear_greed` | $0.001 | Crypto Fear & Greed Index (0-100) with its label |
 | `get_fear_greed_compare` | $0.002 | The index now vs yesterday, 7 and 30 days ago, with the changes |
 | `get_fear_greed_history` | $0.005 | Daily index values for up to 365 days |
 | `get_halving` | $0.001 | Halving countdown for BTC or LTC |
-| `get_trading_session` | $0.005 | Current trading session and its typical volatility |
-| `get_weekend_liquidity` | $0.005 | Weekend or low-liquidity window, with a 0-100 liquidity score |
+| `get_trading_session` | $0.001 | Current trading session and its typical volatility |
+| `get_weekend_liquidity` | $0.001 | Weekend or low-liquidity window, with a 0-100 liquidity score |
 
 ### From Hyperliquid perpetuals (USDC-margined)
 
@@ -35,16 +35,16 @@ These tools are computed from Hyperliquid perpetuals, and every result has `"sou
 
 | Tool | Price | What it returns |
 |---|---|---|
-| `get_price` | $0.005 | One asset's price in USDC (`price_type` `mark` or `mid`), 24h change and volume |
+| `get_price` | $0.001 | One asset's price in USDC (`price_type` `mark` or `mid`), 24h change and volume |
 | `get_prices` | $0.003 | Prices for up to 20 assets in one call |
 | `get_supported_assets` | $0.001 | Every asset the price tools can quote (all active Hyperliquid perps) |
-| `get_market_regime` | $0.010 | BTC regime (BULLISH/BEARISH/NEUTRAL) from price vs the 12h EMA20 |
+| `get_market_regime` | $0.002 | BTC regime (BULLISH/BEARISH/NEUTRAL) from price vs the 12h EMA20 |
 | `get_chop_detection` | $0.003 | Trending or chopping (ADX, +DI/-DI) on 1h, 4h or 1d |
-| `get_volatility` | $0.010 | Realized volatility over 7d, 14d or 30d with a low/normal/high/extreme level |
+| `get_volatility` | $0.002 | Realized volatility over 7d, 14d or 30d with a low/normal/high/extreme level |
 | `get_market_silence` | $0.002 | Market-silence score 0-1 (low volume, low volatility, small moves) |
 | `get_compression_alert` | $0.003 | Volatility squeeze (Bollinger band width percentile) on 1h, 4h or 1d |
 | `get_expected_move` | $0.003 | ATR-based 68% and 95% price ranges for 4h, 1d or 1w |
-| `get_funding_rates` | $0.015 | Current hourly funding for up to 20 coins, annualized, with 7d/30d averages |
+| `get_funding_rates` | $0.003 | Current hourly funding for up to 20 coins, annualized, with 7d/30d averages |
 | `get_top_funding_rates` | $0.003 | The most positive or most negative funding rates across all perps |
 | `get_funding_history` | $0.004 | Hourly funding history for one coin, up to 365 days, with percentile of the latest rate |
 | `get_alt_season` | $0.003 | SwapHunt Alt Season Index (0-100): share of top perps beating BTC over 90 days |
@@ -55,8 +55,8 @@ These tools are also computed from Hyperliquid perpetuals (USDC-margined), with 
 
 | Tool | Price | What it returns |
 |---|---|---|
-| `get_coin_strength` | $0.015 | A coin's return minus BTC's over 24h, 7d or 30d, rated very_strong to very_weak |
-| `get_momentum_rank` | $0.015 | Covered coins ranked by return over 24h, 7d or 30d: top and bottom performers |
+| `get_coin_strength` | $0.003 | A coin's return minus BTC's over 24h, 7d or 30d, rated very_strong to very_weak |
+| `get_momentum_rank` | $0.003 | Covered coins ranked by return over 24h, 7d or 30d: top and bottom performers |
 | `get_correlation` | $0.003 | Pearson correlation of a coin's returns with BTC's over 7d or 30d |
 | `is_this_a_dip` | $0.003 | Drop from the 14-day high vs the 14-day ATR: real dip or noise |
 | `is_this_a_breakout` | $0.003 | Breakout through a price level up or down: confirmed or likely fakeout |
@@ -237,7 +237,7 @@ When the quote asks for an address that is not in `PAYTO_ALLOWLIST` (nothing is 
 When an earlier payment's outcome is still unknown (nothing is signed):
 
 ```json
-{"error": "Not paid: an earlier payment of $0.005 for GET /v1/market/fear-greed?: its outcome is unknown, and it can still settle until 2026-12-01 18:05:00 UTC. Nothing new is signed before it is reconciled."}
+{"error": "Not paid: an earlier payment of $0.001 for GET /v1/market/fear-greed?: its outcome is unknown, and it can still settle until 2026-12-01 18:05:00 UTC. Nothing new is signed before it is reconciled."}
 ```
 
 When the cap is reached:
@@ -265,7 +265,7 @@ pip install --require-hashes -r tests/requirements.txt
 python -m pytest tests -q
 ```
 
-`python3 scripts/snapshot_402.py` refreshes `tests/fixtures/endpoints_402.json` from the live 402 responses (unpaid requests only); the contract test then checks every tool's route, price, parameters and defaults against it.
+`python3 scripts/snapshot_402.py` refreshes `tests/fixtures/endpoints_402.json` and `src/swaphunt_mcp/prices.json` from the live 402 responses (unpaid requests only). `prices.json` holds the built-in prices: the tool descriptions and the fallback limit both read it. The contract test then checks every tool's route, price, parameters and defaults against the fixture, a docs test checks the price tables in this README and `docs/endpoints.md`, and `SWAPHUNT_LIVE=1 python -m pytest tests/test_live_prices.py` (CI job `live-prices`, also weekly) fails when a description differs from the live API.
 
 Source, issues and the other x402 examples (quickstart, daily brief, alert bot): [github.com/swaphunt/x402-examples](https://github.com/swaphunt/x402-examples).
 

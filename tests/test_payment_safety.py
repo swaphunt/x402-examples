@@ -31,6 +31,10 @@ GUARD_COPIES = [ROOT / "quickstart/python/x402_guard.py", ROOT / "alert-bot/x402
 FIXTURE = json.loads((ROOT / "tests/fixtures/endpoints_402.json").read_text())
 PAY_TO = FIXTURE["endpoints"][0]["pay_to"]
 OTHER_PAY_TO = "0x000000000000000000000000000000000000dEaD"
+# Live prices (USDC atomic units) from the fixture, so a price change needs only scripts/snapshot_402.py.
+AMOUNT = {e["path"]: e["amount"] for e in FIXTURE["endpoints"]}
+FG_AMOUNT, PRICE_AMOUNT = AMOUNT["/v1/market/fear-greed"], AMOUNT["/v1/tools/price"]
+FG_USD, PRICE_USD = f"${int(FG_AMOUNT) / 1e6:.3f}", f"${int(PRICE_AMOUNT) / 1e6:.3f}"
 TS_DIR = ROOT / "quickstart/typescript"
 HAVE_TS = shutil.which("node") is not None and (TS_DIR / "node_modules/@x402/fetch").is_dir()
 FAKE_KEYS = [k for k in os.environ if k.startswith("FAKE_")] + [
@@ -158,7 +162,7 @@ def quickstart(lang: str, *args: str, env: dict | None = None):
 def test_quickstart_dry_run_signs_nothing(api, key, lang):
     r = quickstart(lang, env={"PRIVATE_KEY": key})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "Price: $0.005 USDC on eip155:8453" in r.stdout and "Dry run" in r.stdout
+    assert f"Price: {FG_USD} USDC on eip155:8453" in r.stdout and "Dry run" in r.stdout
     assert signed() == [] and not api.pending.exists()
 
 
@@ -166,16 +170,16 @@ def test_quickstart_dry_run_signs_nothing(api, key, lang):
 def test_quickstart_pays_the_advertised_price_to_swaphunt(api, key, lang):
     r = quickstart(lang, "--pay", env={"PRIVATE_KEY": key})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "This run cost $0.005" in r.stdout
-    assert [(p["amount"], p["to"].lower()) for p in fake_swaphunt.paid_log] == [("5000", PAY_TO.lower())]
+    assert f"This run cost {FG_USD}" in r.stdout
+    assert [(p["amount"], p["to"].lower()) for p in fake_swaphunt.paid_log] == [(FG_AMOUNT, PAY_TO.lower())]
     assert json.loads(api.pending.read_text())["entries"] == [], "a settled payment leaves nothing pending"
 
 
 @pytest.mark.parametrize("lang", LANGS)
 @pytest.mark.parametrize("knobs, reason", [
     ({"FAKE_SWITCH_PAY_TO": OTHER_PAY_TO}, "terms"),        # the paid 402 asks for another address
-    ({"FAKE_SWITCH_PRICE_FACTOR": "20"}, "terms"),          # the paid 402 asks $0.10, the quickstart showed $0.005
-    ({"FAKE_SWITCH_PRICE_FACTOR": "2"}, "terms"),           # even $0.01: never more than the advertised price
+    ({"FAKE_SWITCH_PRICE_FACTOR": "20"}, "terms"),          # the paid 402 asks 20x what the quickstart showed
+    ({"FAKE_SWITCH_PRICE_FACTOR": "2"}, "terms"),           # even 2x: never more than the advertised price
 ])
 def test_quickstart_never_signs_other_terms_than_shown(api, key, monkeypatch, lang, knobs, reason):
     for k, v in knobs.items():
@@ -280,7 +284,7 @@ def alert(*args, env: dict | None = None, tmp: Path):
 def test_alert_pays_the_advertised_price_once(api, key):
     r = alert("--pay", "--once", env={"PRIVATE_KEY": key}, tmp=api.tmp)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert [p["amount"] for p in fake_swaphunt.paid_log] == ["5000"]
+    assert [p["amount"] for p in fake_swaphunt.paid_log] == [PRICE_AMOUNT]
 
 
 @pytest.mark.parametrize("knob, value", [("FAKE_SWITCH_PAY_TO", OTHER_PAY_TO), ("FAKE_PAY_TO", OTHER_PAY_TO),
@@ -306,7 +310,7 @@ def test_alert_keeps_a_settled_payment_counted_when_the_body_is_unreadable(api, 
     monkeypatch.setenv("FAKE_BAD_BODY", "1")
     r = alert("--pay", "--once", env={"PRIVATE_KEY": key}, tmp=api.tmp)
     assert r.returncode != 0 and "could not be read" in r.stderr, r.stdout + r.stderr
-    assert "This run cost $0.005." in r.stdout, "a settled payment is never released from the cap"
+    assert f"This run cost {PRICE_USD}." in r.stdout, "a settled payment is never released from the cap"
     assert len(fake_swaphunt.paid_log) == 1
 
 
@@ -320,7 +324,8 @@ def brief(*args, env: dict | None = None):
 def test_brief_pays_each_endpoint_its_advertised_price(api, key):
     r = brief("--pay", env={"PRIVATE_KEY": key})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert [p["amount"] for p in fake_swaphunt.paid_log] == ["2000", "1000", "5000", "5000"]
+    assert [p["amount"] for p in fake_swaphunt.paid_log] == [AMOUNT[p] for p in (
+        "/v1/market/fear-greed/compare", "/v1/market/halving", "/v1/context/session", "/v1/context/weekend-liquidity")]
     assert json.loads(api.pending.read_text())["entries"] == []
 
 
@@ -402,7 +407,7 @@ def test_mcp_unknown_outcome_blocks_new_payments_in_the_session_and_after_restar
     monkeypatch.setenv("FAKE_SETTLE_THEN_STATUS", "504")
     env = {"X402_PAY": "1", "PRIVATE_KEY": key}
     first, retry, other = mcp(env, [("get_fear_greed", {}), ("get_fear_greed", {}), ("get_halving", {})])
-    assert first["error"].startswith("Possibly paid $0.005")
+    assert first["error"].startswith(f"Possibly paid {FG_USD}")
     for res in (retry, other):
         assert res["error"].startswith("Not paid:") and "outcome is unknown" in res["error"]
     assert len(signed()) == 1
@@ -412,7 +417,7 @@ def test_mcp_unknown_outcome_blocks_new_payments_in_the_session_and_after_restar
     expire_pending(api.pending)
     reconciled, fresh = mcp(env, [("get_fear_greed", {}), ("get_fear_greed", {})])
     assert reconciled["error"].startswith("Not paid:") and "was settled" in reconciled["error"]
-    assert fresh["cost_usd"] == 0.005 and len(fake_swaphunt.paid_log) == 2
+    assert fresh["cost_usd"] == int(FG_AMOUNT) / 1e6 and len(fake_swaphunt.paid_log) == 2
 
 
 def test_mcp_overlapping_identical_calls_pay_once(api, key, monkeypatch):
@@ -451,7 +456,7 @@ SNIPPETS = ["python", pytest.param("typescript", marks=pytest.mark.skipif(
 def test_readme_snippet_pays_the_advertised_price_to_swaphunt(api, key, lang):
     r = run_snippet(lang, api.url, key)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert [(p["amount"], p["to"].lower()) for p in fake_swaphunt.paid_log] == [("5000", PAY_TO.lower())]
+    assert [(p["amount"], p["to"].lower()) for p in fake_swaphunt.paid_log] == [(FG_AMOUNT, PAY_TO.lower())]
 
 
 @pytest.mark.parametrize("lang", SNIPPETS)

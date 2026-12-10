@@ -1,6 +1,6 @@
 """One x402 call to SwapHunt. Dry run by default; pass --pay (or X402_PAY=1) to pay.
 
-It pays only what it shows: the advertised price ($0.005), in USDC on Base, to SwapHunt's own address,
+It pays only what it shows: the advertised price ($0.001), in USDC on Base, to SwapHunt's own address,
 and never twice for one call (see x402_guard.py, which ships next to this file).
 """
 import asyncio, os, sys
@@ -16,7 +16,7 @@ from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal,
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 PATH = "/v1/market/fear-greed"
-PRICE = 5000  # the advertised price in USDC atomic units ($0.005, docs/endpoints.md): never pay more
+PRICE = 1000  # the advertised price in USDC atomic units ($0.001, docs/endpoints.md): never pay more
 PAY = "--pay" in sys.argv or os.getenv("X402_PAY") == "1"
 PENDING = os.getenv("X402_PENDING_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".x402-pending.json")
 

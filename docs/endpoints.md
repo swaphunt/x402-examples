@@ -21,27 +21,27 @@ Prices, regime, volatility, funding and alt season are computed from Hyperliquid
 
 | Category | Endpoint | Price (USDC) | Params |
 |---|---|---|---|
-| Fear & Greed | `/v1/market/fear-greed` | $0.005 | – |
+| Fear & Greed | `/v1/market/fear-greed` | $0.001 | – |
 | Fear & Greed | `/v1/market/fear-greed/compare` | $0.002 | – |
 | Fear & Greed | `/v1/market/fear-greed/history` | $0.005 | `days`=30, `start_date`, `end_date` |
 | Halving | `/v1/market/halving` | $0.001 | `coin`=BTC |
-| Context | `/v1/context/weekend-liquidity` | $0.005 | – |
-| Context | `/v1/context/session` | $0.005 | – |
-| Prices (Hyperliquid) | `/v1/tools/price` | $0.005 | `asset`=BTC, `currency`=USDC, `price_type`=mark |
+| Context | `/v1/context/weekend-liquidity` | $0.001 | – |
+| Context | `/v1/context/session` | $0.001 | – |
+| Prices (Hyperliquid) | `/v1/tools/price` | $0.001 | `asset`=BTC, `currency`=USDC, `price_type`=mark |
 | Prices (Hyperliquid) | `/v1/tools/price/multi` | $0.003 | `assets`=BTC,ETH, `currency`=USDC, `price_type`=mark |
 | Prices (Hyperliquid) | `/v1/tools/price/supported` | $0.001 | – |
-| Regime (Hyperliquid) | `/v1/regime/current` | $0.010 | – |
+| Regime (Hyperliquid) | `/v1/regime/current` | $0.002 | – |
 | Regime (Hyperliquid) | `/v1/regime/chop-detection` | $0.003 | `asset`=BTC, `timeframe`=4h, `quote`=USDC |
-| Volatility (Hyperliquid) | `/v1/vol/realized` | $0.010 | `asset`=BTC, `period`=7d |
+| Volatility (Hyperliquid) | `/v1/vol/realized` | $0.002 | `asset`=BTC, `period`=7d |
 | Volatility (Hyperliquid) | `/v1/vol/silence` | $0.002 | `asset`=BTC, `lookback`=7d |
 | Volatility (Hyperliquid) | `/v1/vol/compression-alert` | $0.003 | `asset`=BTC, `timeframe`=4h, `quote`=USDC |
 | Volatility (Hyperliquid) | `/v1/vol/expected-move` | $0.003 | `asset`=BTC, `period`=1d, `quote`=USDC |
-| Funding (Hyperliquid) | `/v1/derivatives/funding-rates` | $0.015 | `symbols`=BTC,ETH,SOL |
+| Funding (Hyperliquid) | `/v1/derivatives/funding-rates` | $0.003 | `symbols`=BTC,ETH,SOL |
 | Funding (Hyperliquid) | `/v1/derivatives/funding-rates/top` | $0.003 | `limit`=10, `sort`=highest |
 | Funding (Hyperliquid) | `/v1/derivatives/funding-rates/history` | $0.004 | `symbol`=BTC, `days`=90 |
 | Market (Hyperliquid) | `/v1/market/alt-season` | $0.003 | – |
-| Market (Hyperliquid) | `/v1/market/coin-strength` | $0.015 | `coin`=ETH, `period`=24h, `quote`=USDC |
-| Market (Hyperliquid) | `/v1/market/momentum-rank` | $0.015 | `period`=24h, `limit`=10, `quote`=USDC |
+| Market (Hyperliquid) | `/v1/market/coin-strength` | $0.003 | `coin`=ETH, `period`=24h, `quote`=USDC |
+| Market (Hyperliquid) | `/v1/market/momentum-rank` | $0.003 | `period`=24h, `limit`=10, `quote`=USDC |
 | Market (Hyperliquid) | `/v1/market/correlation` | $0.003 | `coin`=ETH, `period`=7d, `quote`=USDC |
 | Hyperliquid (Hyperliquid) | `/v1/sanity/is-this-a-dip` | $0.003 | `symbol`=BTC, `quote`=USDC |
 | Hyperliquid (Hyperliquid) | `/v1/sanity/is-this-a-breakout` | $0.003 | `symbol`=BTC, `level` (required), `direction`=up, `quote`=USDC |
@@ -52,13 +52,13 @@ Prices, regime, volatility, funding and alt season are computed from Hyperliquid
 | Hyperliquid (Hyperliquid) | `/v1/fomo/already-extended` | $0.003 | `symbol`=BTC, `quote`=USDC |
 | Hyperliquid (Hyperliquid) | `/v1/fomo/green-candles-streak` | $0.003 | `symbol`=BTC, `interval`=4h, `quote`=USDC |
 
-30 paid endpoints. Cheapest: $0.001. Most expensive: $0.015.
+30 paid endpoints. Cheapest: $0.001. Most expensive: $0.005.
 
 ## Details and example responses
 
 ### Fear & Greed
 
-#### `/v1/market/fear-greed` — $0.005
+#### `/v1/market/fear-greed` — $0.001
 
 Current Crypto Fear & Greed Index (0-100) with its label (Extreme Fear to Extreme Greed), updated daily. A single market-mood gauge for risk-on/risk-off context. For trend over time use /v1/market/fear-greed/compare or /v1/market/fear-greed/history
 
@@ -147,7 +147,7 @@ Example response (captured):
 
 ### Context
 
-#### `/v1/context/weekend-liquidity` — $0.005
+#### `/v1/context/weekend-liquidity` — $0.001
 
 Is it a weekend / low-liquidity window right now? Returns the current session and a 0-100 liquidity score. Use to widen stops and discount thin-market moves. Lightweight market-condition context
 
@@ -168,7 +168,7 @@ Example response (captured):
 }
 ```
 
-#### `/v1/context/session` — $0.005
+#### `/v1/context/session` — $0.001
 
 Current trading session (Asia / London / NY / Off) plus historical volatility for that session. Use to time entries around the most active hours and set session-aware expectations
 
@@ -192,7 +192,7 @@ Example response (captured):
 
 ### Prices (Hyperliquid)
 
-#### `/v1/tools/price` — $0.005
+#### `/v1/tools/price` — $0.001
 
 SwapHunt is a crypto market-context API for trading agents, with live prices, funding, volatility and market regime from Hyperliquid perpetuals, the SwapHunt Alt Season Index, Fear & Greed, the halving and session context, all pay-per-call (docs and pricing at https://swaphunt.dev/api). This route returns one asset's live price from Hyperliquid perpetuals (USDC-margined), quoted in USDC: the perp mark price (or the order-book mid with price_type=mid), 24h mark change % and 24h notional volume in USDC. high_24h/low_24h are null. Any active Hyperliquid perp such as BTC, ETH or SOL; see /v1/tools/price/supported. For many assets at once use /v1/tools/price/multi
 
@@ -279,7 +279,7 @@ Example response (captured):
 
 ### Regime (Hyperliquid)
 
-#### `/v1/regime/current` — $0.010
+#### `/v1/regime/current` — $0.002
 
 Current BTC market regime (BULLISH / BEARISH / NEUTRAL) from Hyperliquid perpetuals (USDC-margined): the BTC perp price vs its 20-period EMA on 12h candles, with the EMA value and slope (prices in USDC). Updates at each 12h close (00:00 and 12:00 UTC). The top-level risk filter: trade-with-trend context before any entry. BTC-based; pair with per-asset tools for alts
 
@@ -329,7 +329,7 @@ Example response (captured):
 
 ### Volatility (Hyperliquid)
 
-#### `/v1/vol/realized` — $0.010
+#### `/v1/vol/realized` — $0.002
 
 Realized volatility for an asset from daily candles of Hyperliquid perpetuals (USDC-margined): daily and annualized %, a low/normal/high/extreme bucket and the current UTC day's high/low/range vs open. Use to size positions and set expectations. Backward-looking (realized), not implied/option vol
 
@@ -435,7 +435,7 @@ Example response (captured):
 
 ### Funding (Hyperliquid)
 
-#### `/v1/derivatives/funding-rates` — $0.015
+#### `/v1/derivatives/funding-rates` — $0.003
 
 Current funding rates for up to 20 Hyperliquid perpetuals (USDC-margined). Funding is settled hourly: funding_rate_pct is the hourly rate and annualized_rate_pct = hourly rate times 8760, plus 7d/30d averages, mark price in USDC and a crowding signal. Positive = longs pay shorts (crowded longs). Use to read positioning before entering. Funding, not open interest
 
@@ -538,7 +538,7 @@ Example response (captured):
 }
 ```
 
-#### `/v1/market/coin-strength` — $0.015
+#### `/v1/market/coin-strength` — $0.003
 
 Relative strength of a coin vs BTC on Hyperliquid perpetuals (USDC-margined): the coin's return minus BTC's over 24h, 7d or 30d, as a category (very_strong to very_weak) plus the strength ratio. Use to see whether an alt is leading or lagging BTC before entering. A strength read, not a price target. Coverage: top 50 Hyperliquid perpetuals by 30-day volume; see /v1/tools/price/supported (other coins get 422 not_covered, no charge)
 
@@ -560,7 +560,7 @@ Example response (captured):
 }
 ```
 
-#### `/v1/market/momentum-rank` — $0.015
+#### `/v1/market/momentum-rank` — $0.003
 
 Momentum leaderboard of the covered Hyperliquid perpetuals (USDC-margined): every covered coin ranked by return over 24h, 7d or 30d, with top and bottom performers, notional volume in USDC and the average return. Use to surface rotation candidates and what is bleeding. Ranked movers, not fundamentals. Coverage: top 50 Hyperliquid perpetuals by 30-day volume; see /v1/tools/price/supported (other coins get 422 not_covered, no charge)
 

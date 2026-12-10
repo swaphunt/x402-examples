@@ -27,8 +27,8 @@ BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/"
 ENDPOINTS = [  # (path, query params, advertised price in USDC atomic units, see docs/endpoints.md)
     ("/v1/market/fear-greed/compare", {}, 2000),
     ("/v1/market/halving", {"coin": "BTC"}, 1000),
-    ("/v1/context/session", {}, 5000),
-    ("/v1/context/weekend-liquidity", {}, 5000),
+    ("/v1/context/session", {}, 1000),
+    ("/v1/context/weekend-liquidity", {}, 1000),
 ]
 FEAR_GREED = "/v1/market/fear-greed/compare"
 ATTRIBUTION = "Data provided by Alternative.me Crypto Fear & Greed Index"

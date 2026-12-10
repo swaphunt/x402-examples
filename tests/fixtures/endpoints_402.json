@@ -1,10 +1,10 @@
 {
- "captured_at": "2026-11-20",
+ "captured_at": "2026-12-10",
  "base_url": "https://x402.swaphunt.dev",
  "endpoints": [
   {
    "path": "/v1/market/fear-greed",
-   "amount": "5000",
+   "amount": "1000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {}
   },
@@ -48,7 +48,7 @@
   },
   {
    "path": "/v1/tools/price",
-   "amount": "5000",
+   "amount": "1000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {
     "symbol": {
@@ -88,7 +88,7 @@
   },
   {
    "path": "/v1/regime/current",
-   "amount": "10000",
+   "amount": "2000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {}
   },
@@ -111,7 +111,7 @@
   },
   {
    "path": "/v1/vol/realized",
-   "amount": "10000",
+   "amount": "2000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {
     "symbol": {
@@ -179,7 +179,7 @@
   },
   {
    "path": "/v1/derivatives/funding-rates",
-   "amount": "15000",
+   "amount": "3000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {
     "symbols": {
@@ -231,7 +231,7 @@
   },
   {
    "path": "/v1/market/coin-strength",
-   "amount": "15000",
+   "amount": "3000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {
     "symbol": {
@@ -248,7 +248,7 @@
   },
   {
    "path": "/v1/market/momentum-rank",
-   "amount": "15000",
+   "amount": "3000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {
     "period": {
@@ -396,13 +396,13 @@
   },
   {
    "path": "/v1/context/session",
-   "amount": "5000",
+   "amount": "1000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {}
   },
   {
    "path": "/v1/context/weekend-liquidity",
-   "amount": "5000",
+   "amount": "1000",
    "pay_to": "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8",
    "params": {}
   }

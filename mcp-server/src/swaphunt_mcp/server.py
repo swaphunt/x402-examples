@@ -19,12 +19,14 @@ Run:  uvx swaphunt-mcp            (stdio, for Claude Desktop / Claude Code)
       uvx swaphunt-mcp --check    (compare advertised prices with the live API, pays nothing)
 """
 import asyncio
+import json
 import math
 import os
 import re
 import sys
 import time
 from decimal import Decimal
+from importlib import resources
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlsplit
 
@@ -111,6 +113,11 @@ def _usd(req) -> float:
 # "advertised" price a 402 may not exceed. The list is fetched on the first paid call and again after
 # PRICE_LIST_TTL seconds. If it cannot be fetched (or a route is missing from it), the price built into
 # this release is the limit; a list that was fetched before stays in use until a fetch succeeds again.
+
+# Built-in prices: {path: USD} in prices.json, written by scripts/snapshot_402.py from the live 402s. Tool
+# descriptions and the fallback limit both read it, so they cannot disagree.
+PRICES: dict[str, float] = {p: float(v) for p, v in json.loads(
+    resources.files("swaphunt_mcp").joinpath("prices.json").read_text())["usd"].items()}
 
 PRICE_LIST_URL = BASE + "/.well-known/x402"
 PRICE_LIST_TTL = 3600.0
@@ -218,11 +225,12 @@ def _refused_before_signing(e: BaseException) -> bool:
     return isinstance(e, NoMatchingRequirementsError) or isinstance(e.__cause__, NoMatchingRequirementsError)
 
 
-async def call(path: str, advertised: float, **params: Any) -> dict:
+async def call(path: str, **params: Any) -> dict:
     """Quote, check price and budget, pay, return the data plus what it cost.
 
-    `advertised` is the built-in fallback; the limit normally comes from the API's price list.
+    The limit normally comes from the API's price list; PRICES[path] (prices.json) is the fallback.
     """
+    advertised = PRICES[path]
     global _spent, _calls
     params = {k: v for k, v in params.items() if v is not None}
     try:
@@ -317,9 +325,9 @@ async def call(path: str, advertised: float, **params: Any) -> dict:
             "session_remaining_usd": round(MAX_SPEND - _spent, 6), "tx": f"https://basescan.org/tx/{tx}", **extra}
 
 
-def paid(price: float, summary: str):
-    """Register a paid tool; the built-in price goes into the description the agent sees."""
-    return mcp.tool(description=f"{summary} Costs ${price:.3f} USDC per call.")
+def paid(path: str, summary: str):
+    """Register a paid tool; its built-in price (prices.json) goes into the description the agent sees."""
+    return mcp.tool(description=f"{summary} Costs ${PRICES[path]:.3f} USDC per call.")
 
 
 # --- Free -------------------------------------------------------------------
@@ -423,278 +431,312 @@ async def pm_fees(
 # --- Fear & Greed -----------------------------------------------------------
 # Alternative.me asks for attribution next to its data: show the `attribution` field with the values.
 
-@paid(0.005, "Use when the user asks how fearful or greedy the crypto market is today. Returns the Crypto "
-             "Fear & Greed Index (0-100), its label (Extreme Fear to Extreme Greed) and the attribution to "
-             "show with it; daily. For trend use get_fear_greed_compare. Show `attribution` with the "
-             "values. Ex: no parameters")
+@paid("/v1/market/fear-greed",
+      "Use when the user asks how fearful or greedy the crypto market is today. Returns the Crypto "
+      "Fear & Greed Index (0-100), its label (Extreme Fear to Extreme Greed) and the attribution to "
+      "show with it; daily. For trend use get_fear_greed_compare. Show `attribution` with the "
+      "values. Ex: no parameters")
 async def get_fear_greed() -> dict:
-    return await call("/v1/market/fear-greed", 0.005)
+    return await call("/v1/market/fear-greed")
 
 
-@paid(0.002, "Use when the user asks whether crypto sentiment is improving or worsening. Returns Fear & "
-             "Greed now with its label, the values yesterday, 7 and 30 days ago, the changes (change_1d, "
-             "change_7d, change_30d) and the attribution. Show `attribution` with the values. Ex: no "
-             "parameters")
+@paid("/v1/market/fear-greed/compare",
+      "Use when the user asks whether crypto sentiment is improving or worsening. Returns Fear & "
+      "Greed now with its label, the values yesterday, 7 and 30 days ago, the changes (change_1d, "
+      "change_7d, change_30d) and the attribution. Show `attribution` with the values. Ex: no "
+      "parameters")
 async def get_fear_greed_compare() -> dict:
-    return await call("/v1/market/fear-greed/compare", 0.002)
+    return await call("/v1/market/fear-greed/compare")
 
 
-@paid(0.005, "Use when the user wants the Fear & Greed time series to chart, backtest or compare with "
-             "price. Returns daily value and classification for the last `days` (max 365) or start_date to "
-             "end_date (YYYY-MM-DD), with attribution. Raw series, no summary. Show `attribution` with the "
-             "values. Ex: days=90")
+@paid("/v1/market/fear-greed/history",
+      "Use when the user wants the Fear & Greed time series to chart, backtest or compare with "
+      "price. Returns daily value and classification for the last `days` (max 365) or start_date to "
+      "end_date (YYYY-MM-DD), with attribution. Raw series, no summary. Show `attribution` with the "
+      "values. Ex: days=90")
 async def get_fear_greed_history(
     days: Annotated[int, _d("Number of most recent days, 1-365 (ignored when start_date is set)")] = 30,
     start_date: Annotated[str | None, _d("First day, YYYY-MM-DD")] = None,
     end_date: Annotated[str | None, _d("Last day, YYYY-MM-DD (default today)")] = None,
 ) -> dict:
-    return await call("/v1/market/fear-greed/history", 0.005, days=days, start_date=start_date, end_date=end_date)
+    return await call("/v1/market/fear-greed/history", days=days, start_date=start_date, end_date=end_date)
 
 
 # --- Halving ----------------------------------------------------------------
 
-@paid(0.001, "Use when the user asks when the next Bitcoin or Litecoin halving is. Returns current and "
-             "halving block, blocks and days remaining, estimated date, progress % and block reward before "
-             "and after. Estimated from block time, not an exact timestamp. Ex: symbol=LTC")
+@paid("/v1/market/halving",
+      "Use when the user asks when the next Bitcoin or Litecoin halving is. Returns current and "
+      "halving block, blocks and days remaining, estimated date, progress % and block reward before "
+      "and after. Estimated from block time, not an exact timestamp. Ex: symbol=LTC")
 async def get_halving(symbol: Annotated[str, _d("BTC or LTC")] = "BTC") -> dict:
-    return await call("/v1/market/halving", 0.001, symbol=symbol)
+    return await call("/v1/market/halving", symbol=symbol)
 
 
 # --- Hyperliquid perpetuals -------------------------------------------------
 # Everything below is computed from Hyperliquid perpetuals (USDC-margined); prices are in USDC.
 
-@paid(0.005, "Use when the user asks the price of one coin and get_prices is unavailable: get_prices returns "
-             "the same fields for one coin too and costs less. Returns the mark (or mid) price on "
-             "Hyperliquid perpetuals in USDC, 24h change % and 24h notional volume. Ex: symbol=ETH")
+@paid("/v1/tools/price",
+      "Use when the user asks the price of one coin. Returns the mark (or mid) price on Hyperliquid "
+      "perpetuals in USDC, 24h change % and 24h notional volume. For several coins in one call use "
+      "get_prices. Ex: symbol=ETH")
 async def get_price(symbol: Symbol = "BTC", price_type: PriceType = "mark") -> dict:
-    return await call("/v1/tools/price", 0.005, symbol=symbol, price_type=price_type)
+    return await call("/v1/tools/price", symbol=symbol, price_type=price_type)
 
 
-@paid(0.003, "Use when the user asks the price of one or more coins or a portfolio. Returns, keyed by symbol "
-             "(max 20), the mark or mid price on Hyperliquid perpetuals in USDC, 24h change % and 24h "
-             "notional volume; unknown symbols are skipped. Cheaper than get_price, also for one coin. Ex: "
-             "symbols=ETH")
+@paid("/v1/tools/price/multi",
+      "Use when the user asks the price of one or more coins or a portfolio. Returns, keyed by symbol "
+      "(max 20), the mark or mid price on Hyperliquid perpetuals in USDC, 24h change % and 24h "
+      "notional volume; unknown symbols are skipped. Ex: symbols=BTC,ETH,SOL")
 async def get_prices(symbols: Symbols = "BTC,ETH", price_type: PriceType = "mark") -> dict:
-    return await call("/v1/tools/price/multi", 0.003, symbols=symbols, price_type=price_type)
+    return await call("/v1/tools/price/multi", symbols=symbols, price_type=price_type)
 
 
-@paid(0.001, "Use when the user asks which coins are supported, or a symbol is uncertain (Hyperliquid "
-             "names, e.g. kPEPE = 1,000 PEPE). Returns every active Hyperliquid perpetuals market, the "
-             "count and `covered`: the top 50 by 30-day volume that analysis routes accept. Ex: no "
-             "parameters")
+@paid("/v1/tools/price/supported",
+      "Use when the user asks which coins are supported, or a symbol is uncertain (Hyperliquid "
+      "names, e.g. kPEPE = 1,000 PEPE). Returns every active Hyperliquid perpetuals market, the "
+      "count and `covered`: the top 50 by 30-day volume that analysis routes accept. Ex: no "
+      "parameters")
 async def get_supported_assets() -> dict:
-    return await call("/v1/tools/price/supported", 0.001)
+    return await call("/v1/tools/price/supported")
 
 
-@paid(0.010, "Use when the user asks whether BTC (Bitcoin only, not the whole market) is bullish, bearish or "
-             "neutral. Returns the regime from the BTC price on Hyperliquid perpetuals vs its 20-period EMA on 12h "
-             "candles, with EMA, distance and slope; updates 00:00 and 12:00 UTC. BTC only. Ex: no "
-             "parameters")
+@paid("/v1/regime/current",
+      "Use when the user asks whether BTC (Bitcoin only, not the whole market) is bullish, bearish or "
+      "neutral. Returns the regime from the BTC price on Hyperliquid perpetuals vs its 20-period EMA on 12h "
+      "candles, with EMA, distance and slope; updates 00:00 and 12:00 UTC. BTC only. Ex: no "
+      "parameters")
 async def get_market_regime() -> dict:
-    return await call("/v1/regime/current", 0.010)
+    return await call("/v1/regime/current")
 
 
-@paid(0.003, "Use when the user asks whether a coin is trending or stuck in a range. Returns is_chop, chop "
-             "level, ADX, +DI/-DI, trend direction and a verdict on 1h, 4h or 1d candles of Hyperliquid "
-             "perpetuals. Any active market. Ex: symbol=SOL, timeframe=4h")
+@paid("/v1/regime/chop-detection",
+      "Use when the user asks whether a coin is trending or stuck in a range. Returns is_chop, chop "
+      "level, ADX, +DI/-DI, trend direction and a verdict on 1h, 4h or 1d candles of Hyperliquid "
+      "perpetuals. Any active market. Ex: symbol=SOL, timeframe=4h")
 async def get_chop_detection(symbol: Symbol = "BTC", timeframe: Timeframe = "4h") -> dict:
-    return await call("/v1/regime/chop-detection", 0.003, symbol=symbol, timeframe=timeframe)
+    return await call("/v1/regime/chop-detection", symbol=symbol, timeframe=timeframe)
 
 
-@paid(0.010, "Use when the user asks how volatile a coin has been. Returns daily and annualized realized "
-             "volatility % over 7d, 14d or 30d of daily candles on Hyperliquid perpetuals, a "
-             "low/normal/high/extreme level and today's UTC range vs open. Not implied vol. Ex: "
-             "symbol=BTC, period=30d")
+@paid("/v1/vol/realized",
+      "Use when the user asks how volatile a coin has been. Returns daily and annualized realized "
+      "volatility % over 7d, 14d or 30d of daily candles on Hyperliquid perpetuals, a "
+      "low/normal/high/extreme level and today's UTC range vs open. Not implied vol. Ex: "
+      "symbol=BTC, period=30d")
 async def get_volatility(symbol: Symbol = "BTC", period: VolPeriod = "7d") -> dict:
-    return await call("/v1/vol/realized", 0.010, symbol=symbol, period=period)
+    return await call("/v1/vol/realized", symbol=symbol, period=period)
 
 
-@paid(0.002, "Use when the user asks whether a coin is unusually quiet. Returns a 0-1 silence score, level "
-             "and advice from today's volume vs the period average, volatility and 24h change on "
-             "Hyperliquid perpetuals (7d, 14d, 30d). For a squeeze use get_compression_alert. Ex: "
-             "symbol=ETH, period=14d")
+@paid("/v1/vol/silence",
+      "Use when the user asks whether a coin is unusually quiet. Returns a 0-1 silence score, level "
+      "and advice from today's volume vs the period average, volatility and 24h change on "
+      "Hyperliquid perpetuals (7d, 14d, 30d). For a squeeze use get_compression_alert. Ex: "
+      "symbol=ETH, period=14d")
 async def get_market_silence(symbol: Symbol = "BTC", period: VolPeriod = "7d") -> dict:
-    return await call("/v1/vol/silence", 0.002, symbol=symbol, period=period)
+    return await call("/v1/vol/silence", symbol=symbol, period=period)
 
 
-@paid(0.003, "Use when the user asks whether a coin is in a volatility squeeze before a breakout. Returns "
-             "is_squeeze, level (extreme, strong, moderate, none), Bollinger width and its percentile on "
-             "1h, 4h or 1d candles of Hyperliquid perpetuals. Setup, not direction. Ex: symbol=BTC, "
-             "timeframe=1d")
+@paid("/v1/vol/compression-alert",
+      "Use when the user asks whether a coin is in a volatility squeeze before a breakout. Returns "
+      "is_squeeze, level (extreme, strong, moderate, none), Bollinger width and its percentile on "
+      "1h, 4h or 1d candles of Hyperliquid perpetuals. Setup, not direction. Ex: symbol=BTC, "
+      "timeframe=1d")
 async def get_compression_alert(symbol: Symbol = "BTC", timeframe: Timeframe = "4h") -> dict:
-    return await call("/v1/vol/compression-alert", 0.003, symbol=symbol, timeframe=timeframe)
+    return await call("/v1/vol/compression-alert", symbol=symbol, timeframe=timeframe)
 
 
-@paid(0.003, "Use when the user asks how far a coin may move. Returns "
-             "ATR(14)-based 68% and 95% price ranges in USDC around the current price on Hyperliquid "
-             "perpetuals for the next 4h, 1d or 1w. A statistical range, not a forecast. Ex: symbol=BTC, "
-             "period=1w")
+@paid("/v1/vol/expected-move",
+      "Use when the user asks how far a coin may move. Returns "
+      "ATR(14)-based 68% and 95% price ranges in USDC around the current price on Hyperliquid "
+      "perpetuals for the next 4h, 1d or 1w. A statistical range, not a forecast. Ex: symbol=BTC, "
+      "period=1w")
 async def get_expected_move(symbol: Symbol = "BTC",
                             period: Annotated[str, _d("Horizon: 4h, 1d or 1w")] = "1d") -> dict:
-    return await call("/v1/vol/expected-move", 0.003, symbol=symbol, period=period)
+    return await call("/v1/vol/expected-move", symbol=symbol, period=period)
 
 
-@paid(0.015, "Use when the user asks the funding rate of specific coins or whether longs or shorts are "
-             "crowded. Returns per coin (max 20) hourly funding % on Hyperliquid perpetuals, annualized (x "
-             "8760), 7d/30d averages, mark price and a crowding signal; positive = longs pay. Ex: "
-             "symbols=BTC,ETH,SOL")
+@paid("/v1/derivatives/funding-rates",
+      "Use when the user asks the funding rate of specific coins or whether longs or shorts are "
+      "crowded. Returns per coin (max 20) hourly funding % on Hyperliquid perpetuals, annualized (x "
+      "8760), 7d/30d averages, mark price and a crowding signal; positive = longs pay. Ex: "
+      "symbols=BTC,ETH,SOL")
 async def get_funding_rates(symbols: Symbols = "BTC,ETH,SOL") -> dict:
-    return await call("/v1/derivatives/funding-rates", 0.015, symbols=symbols)
+    return await call("/v1/derivatives/funding-rates", symbols=symbols)
 
 
-@paid(0.003, "Use when the user asks which coins have the most extreme funding right now. Returns the top "
-             "`limit` (1-50) current hourly funding rates across all Hyperliquid perpetuals, annualized (x "
-             "8760), sort=highest (crowded longs) or lowest (crowded shorts). Ex: sort=lowest, limit=10")
+@paid("/v1/derivatives/funding-rates/top",
+      "Use when the user asks which coins have the most extreme funding right now. Returns the top "
+      "`limit` (1-50) current hourly funding rates across all Hyperliquid perpetuals, annualized (x "
+      "8760), sort=highest (crowded longs) or lowest (crowded shorts). Ex: sort=lowest, limit=10")
 async def get_top_funding_rates(
     limit: Annotated[int, _d("Number of coins, 1-50")] = 10,
     sort: Annotated[str, _d("highest (crowded longs) or lowest (crowded shorts)")] = "highest",
 ) -> dict:
-    return await call("/v1/derivatives/funding-rates/top", 0.003, limit=limit, sort=sort)
+    return await call("/v1/derivatives/funding-rates/top", limit=limit, sort=sort)
 
 
-@paid(0.004, "Use when the user asks whether a coin's funding is unusual for it. Returns settled hourly "
-             "funding on Hyperliquid perpetuals for the last `days` (1-365): average, min/max, annualized "
-             "(x 8760), share of positive hours and the latest rate's percentile. Ex: symbol=ETH, days=90")
+@paid("/v1/derivatives/funding-rates/history",
+      "Use when the user asks whether a coin's funding is unusual for it. Returns settled hourly "
+      "funding on Hyperliquid perpetuals for the last `days` (1-365): average, min/max, annualized "
+      "(x 8760), share of positive hours and the latest rate's percentile. Ex: symbol=ETH, days=90")
 async def get_funding_history(symbol: Symbol = "BTC",
                               days: Annotated[int, _d("Days of settled hourly funding, 1-365")] = 90) -> dict:
-    return await call("/v1/derivatives/funding-rates/history", 0.004, symbol=symbol, days=days)
+    return await call("/v1/derivatives/funding-rates/history", symbol=symbol, days=days)
 
 
-@paid(0.003, "Use when the user asks if it is alt season. Returns the SwapHunt Alt Season Index (0-100, "
-             "daily): share of the top 100 Hyperliquid perpetuals by 30-day volume beating BTC over 90 "
-             "days; 75 or above is alt season, 25 or below is bitcoin season. Ex: no parameters")
+@paid("/v1/market/alt-season",
+      "Use when the user asks if it is alt season. Returns the SwapHunt Alt Season Index (0-100, "
+      "daily): share of the top 100 Hyperliquid perpetuals by 30-day volume beating BTC over 90 "
+      "days; 75 or above is alt season, 25 or below is bitcoin season. Ex: no parameters")
 async def get_alt_season() -> dict:
-    return await call("/v1/market/alt-season", 0.003)
+    return await call("/v1/market/alt-season")
 
 
 # --- Coin analysis (Hyperliquid perpetuals, covered coins only) -------------
 # These endpoints cover only the top 50 Hyperliquid perpetuals by 30-day volume. Other coins are
 # rejected with HTTP 422 not_covered before any payment is asked; call() returns the covered list.
 
-@paid(0.015, "Use when the user asks if a coin is outperforming or lagging BTC. Returns its return minus "
-             "BTC's over 24h, 7d or 30d, a rating (very_strong to very_weak) and the ratio. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "symbol=SOL, period=7d")
+@paid("/v1/market/coin-strength",
+      "Use when the user asks if a coin is outperforming or lagging BTC. Returns its return minus "
+      "BTC's over 24h, 7d or 30d, a rating (very_strong to very_weak) and the ratio. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "symbol=SOL, period=7d")
 async def get_coin_strength(symbol: Symbol = "ETH", period: ReturnPeriod = "24h") -> dict:
-    return await call("/v1/market/coin-strength", 0.015, symbol=symbol, period=period)
+    return await call("/v1/market/coin-strength", symbol=symbol, period=period)
 
 
-@paid(0.015, "Use when the user asks which coins are the biggest gainers or losers. Returns coins ranked "
-             "by 24h, 7d or 30d return: `limit` (1-20) top and bottom, full list, average. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "period=7d, limit=5")
+@paid("/v1/market/momentum-rank",
+      "Use when the user asks which coins are the biggest gainers or losers. Returns coins ranked "
+      "by 24h, 7d or 30d return: `limit` (1-20) top and bottom, full list, average. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "period=7d, limit=5")
 async def get_momentum_rank(period: ReturnPeriod = "24h",
                             limit: Annotated[int, _d("Coins in the top and in the bottom list, 1-20")] = 10) -> dict:
-    return await call("/v1/market/momentum-rank", 0.015, period=period, limit=limit)
+    return await call("/v1/market/momentum-rank", period=period, limit=limit)
 
 
-@paid(0.003, "Use when the user asks if a coin just tracks BTC. Returns Pearson correlation (-1 to +1) of "
-             "returns vs BTC over 7d (1h candles) or 30d (4h); no 24h. With strength label. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "symbol=ETH, period=30d")
+@paid("/v1/market/correlation",
+      "Use when the user asks if a coin just tracks BTC. Returns Pearson correlation (-1 to +1) of "
+      "returns vs BTC over 7d (1h candles) or 30d (4h); no 24h. With strength label. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "symbol=ETH, period=30d")
 async def get_correlation(symbol: Symbol = "ETH",
                           period: Annotated[str, _d("7d (1h candles) or 30d (4h candles)")] = "7d") -> dict:
-    return await call("/v1/market/correlation", 0.003, symbol=symbol, period=period)
+    return await call("/v1/market/correlation", symbol=symbol, period=period)
 
 
-@paid(0.003, "Use when the user asks if a drop is a real dip or noise. Returns is_dip, drop % from the "
-             "14-day high, 14-day ATR %, drop/ATR and a verdict on daily candles. Top 50 Hyperliquid "
-             "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=SOL")
+@paid("/v1/sanity/is-this-a-dip",
+      "Use when the user asks if a drop is a real dip or noise. Returns is_dip, drop % from the "
+      "14-day high, 14-day ATR %, drop/ATR and a verdict on daily candles. Top 50 Hyperliquid "
+      "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=SOL")
 async def is_this_a_dip(symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/sanity/is-this-a-dip", 0.003, symbol=symbol)
+    return await call("/v1/sanity/is-this-a-dip", symbol=symbol)
 
 
-@paid(0.003, "Use when the user asks if a break of a price level is real or a fakeout. Returns "
-             "is_confirmed, fakeout odds, verdict from volume and 1h closes past the level (USDC, "
-             "required). Top 50 Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), "
-             "others unpaid. Ex: symbol=BTC, level=100000")
+@paid("/v1/sanity/is-this-a-breakout",
+      "Use when the user asks if a break of a price level is real or a fakeout. Returns "
+      "is_confirmed, fakeout odds, verdict from volume and 1h closes past the level (USDC, "
+      "required). Top 50 Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), "
+      "others unpaid. Ex: symbol=BTC, level=100000")
 async def is_this_a_breakout(level: Level, symbol: Symbol = "BTC",
                              direction: Annotated[str, _d("up (break above the level) or down (break below)")] = "up") -> dict:
-    return await call("/v1/sanity/is-this-a-breakout", 0.003, symbol=symbol, level=level, direction=direction)
+    return await call("/v1/sanity/is-this-a-breakout", symbol=symbol, level=level, direction=direction)
 
 
-@paid(0.003, "Use when the user asks if a price level is real support; it does not assess resistance. "
-             "Returns touches within 0.5% over 90 daily candles, recency, bounce quality, verdict. Top 50 Hyperliquid "
-             "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=ETH, "
-             "level=3000")
+@paid("/v1/sanity/is-this-support",
+      "Use when the user asks if a price level is real support; it does not assess resistance. "
+      "Returns touches within 0.5% over 90 daily candles, recency, bounce quality, verdict. Top 50 Hyperliquid "
+      "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=ETH, "
+      "level=3000")
 async def is_this_support(level: Level, symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/sanity/is-this-support", 0.003, symbol=symbol, level=level)
+    return await call("/v1/sanity/is-this-support", symbol=symbol, level=level)
 
 
-@paid(0.003, "Use when the user asks if a coin is oversold. Returns is_oversold, RSI(14) on 1h, 4h and 1d, "
-             "a weighted RSI (20/30/50%) and a verdict; not a buy signal alone. Top 50 Hyperliquid "
-             "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=BTC")
+@paid("/v1/sanity/is-this-oversold",
+      "Use when the user asks if a coin is oversold. Returns is_oversold, RSI(14) on 1h, 4h and 1d, "
+      "a weighted RSI (20/30/50%) and a verdict; not a buy signal alone. Top 50 Hyperliquid "
+      "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=BTC")
 async def is_this_oversold(symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/sanity/is-this-oversold", 0.003, symbol=symbol)
+    return await call("/v1/sanity/is-this-oversold", symbol=symbol)
 
 
-@paid(0.003, "Use when the user asks if they are too late to buy after a run-up. Returns the move from the "
-             "4h swing low in % and ATR, its percentile vs past moves, early/middle/late verdict. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "symbol=SOL")
+@paid("/v1/fomo/how-late-am-i",
+      "Use when the user asks if they are too late to buy after a run-up. Returns the move from the "
+      "4h swing low in % and ATR, its percentile vs past moves, early/middle/late verdict. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "symbol=SOL")
 async def how_late_am_i(symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/fomo/how-late-am-i", 0.003, symbol=symbol)
+    return await call("/v1/fomo/how-late-am-i", symbol=symbol)
 
 
-@paid(0.003, "Use when the user asks if a coin is pumping now and how old the move is. Returns is_pumping, "
-             "start, duration and size vs the average pump in the last 24h of 15m candles. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "symbol=SOL")
+@paid("/v1/fomo/pump-age",
+      "Use when the user asks if a coin is pumping now and how old the move is. Returns is_pumping, "
+      "start, duration and size vs the average pump in the last 24h of 15m candles. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "symbol=SOL")
 async def get_pump_age(symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/fomo/pump-age", 0.003, symbol=symbol)
+    return await call("/v1/fomo/pump-age", symbol=symbol)
 
 
-@paid(0.003, "Use when the user asks if price is stretched far from its average. Returns distance from "
-             "MA20 and MA50, Bollinger position, z-score on 4h candles, is_extended and a verdict. Top 50 "
-             "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
-             "symbol=ETH")
+@paid("/v1/fomo/already-extended",
+      "Use when the user asks if price is stretched far from its average. Returns distance from "
+      "MA20 and MA50, Bollinger position, z-score on 4h candles, is_extended and a verdict. Top 50 "
+      "Hyperliquid perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: "
+      "symbol=ETH")
 async def is_price_extended(symbol: Symbol = "BTC") -> dict:
-    return await call("/v1/fomo/already-extended", 0.003, symbol=symbol)
+    return await call("/v1/fomo/already-extended", symbol=symbol)
 
 
-@paid(0.003, "Use when the user asks how many green candles in a row a coin has. Returns the streak on 1h, "
-             "4h or 1d and how often the next candle was green after such streaks. Top 50 Hyperliquid "
-             "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=BTC, "
-             "interval=1d")
+@paid("/v1/fomo/green-candles-streak",
+      "Use when the user asks how many green candles in a row a coin has. Returns the streak on 1h, "
+      "4h or 1d and how often the next candle was green after such streaks. Top 50 Hyperliquid "
+      "perpetuals by 30-day volume only (see get_supported_assets), others unpaid. Ex: symbol=BTC, "
+      "interval=1d")
 async def get_green_candle_streak(symbol: Symbol = "BTC", interval: Timeframe = "4h") -> dict:
-    return await call("/v1/fomo/green-candles-streak", 0.003, symbol=symbol, interval=interval)
+    return await call("/v1/fomo/green-candles-streak", symbol=symbol, interval=interval)
 
 
 # --- Trading context --------------------------------------------------------
 
-@paid(0.005, "Use when the user asks which trading session is active or how volatile this time of day "
-             "usually is. Returns the session (Asian, London, New York, Off-hours), overlap, minutes left, "
-             "the next session and its typical volatility multiplier, from the UTC clock. Ex: no "
-             "parameters")
+@paid("/v1/context/session",
+      "Use when the user asks which trading session is active or how volatile this time of day "
+      "usually is. Returns the session (Asian, London, New York, Off-hours), overlap, minutes left, "
+      "the next session and its typical volatility multiplier, from the UTC clock. Ex: no "
+      "parameters")
 async def get_trading_session() -> dict:
-    return await call("/v1/context/session", 0.005)
+    return await call("/v1/context/session")
 
 
-@paid(0.005, "Use when the user asks whether crypto liquidity is thin right now, e.g. on a weekend or in "
-             "off-hours. Returns is_weekend, is_low_liquidity, the session, a 0-100 liquidity score and a "
-             "verdict, from the UTC clock (no market data). Ex: no parameters")
+@paid("/v1/context/weekend-liquidity",
+      "Use when the user asks whether crypto liquidity is thin right now, e.g. on a weekend or in "
+      "off-hours. Returns is_weekend, is_low_liquidity, the session, a 0-100 liquidity score and a "
+      "verdict, from the UTC clock (no market data). Ex: no parameters")
 async def get_weekend_liquidity() -> dict:
-    return await call("/v1/context/weekend-liquidity", 0.005)
+    return await call("/v1/context/weekend-liquidity")
 
 
 # --- Maintainer check -------------------------------------------------------
 
 async def check_prices() -> None:
-    """Compare every tool's advertised price with the live 402. Pays nothing."""
-    src = open(__file__).read()
-    pairs = re.findall(r'await call\("([^"]+)", ([0-9.]+)', src)
+    """Compare every tool's price (description = prices.json) with the live 402 and the live price list.
+
+    Pays nothing. Fix a mismatch with scripts/snapshot_402.py and a release.
+    """
+    await _refresh_price_list()
     bad = 0
-    for path, adv in pairs:
+    for path, adv in PRICES.items():
         try:
             live = _usd(await _quote(path, {}))
         except Exception as e:
             bad += 1
             print(f"ERR {path:<36} {str(e)[:60]}")
             continue
-        ok = abs(live - float(adv)) < 1e-9
+        listed = _price_list.get(path)
+        ok = abs(live - adv) < 1e-9 and listed is not None and abs(listed - adv) < 1e-9
         bad += not ok
-        print(f"{'ok ' if ok else 'BAD'} {path:<36} advertised ${float(adv):.3f}  live ${live:.3f}")
-    print(f"{len(pairs)} paid tools, {bad} mismatches")
+        shown = "missing" if listed is None else f"${listed:.3f}"
+        print(f"{'ok ' if ok else 'BAD'} {path:<36} description ${adv:.3f}  live 402 ${live:.3f}  "
+              f"price list {shown}")
+    print(f"{len(PRICES)} paid tools, {bad} mismatches")
     sys.exit(1 if bad else 0)
 
 

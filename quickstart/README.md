@@ -1,8 +1,8 @@
 # Quickstart: your first paid x402 call
 
-One call to SwapHunt's `/v1/market/fear-greed` endpoint for $0.005 in USDC on Base. No account and no API key: the payment is the credential.
+One call to SwapHunt's `/v1/market/fear-greed` endpoint for $0.001 in USDC on Base. No account and no API key: the payment is the credential.
 
-The paid call itself is only a few lines. They pay only what this page says: the advertised $0.005, in USDC on Base, to SwapHunt's own address. Without the policy, the x402 client would sign whatever a 402 asks for, up to its default cap of $1, to any address and on any EVM network.
+The paid call itself is only a few lines. They pay only what this page says: the advertised $0.001, in USDC on Base, to SwapHunt's own address. Without the policy, the x402 client would sign whatever a 402 asks for, up to its default cap of $1, to any address and on any EVM network.
 
 **Python**
 
@@ -15,7 +15,7 @@ from x402.mechanisms.evm import EthAccountSigner
 from x402.mechanisms.evm.exact.register import register_exact_evm_client
 
 ALLOWLIST = {"0xd6b585dd2f48263d08fb75ea28c1598d845d23a8"}  # SwapHunt's payTo; an empty set pays no one
-PRICE = 5000  # the advertised $0.005 in USDC units (6 decimals): never pay more
+PRICE = 1000  # the advertised $0.001 in USDC units (6 decimals): never pay more
 USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
 
 def swaphunt_only(version, reqs):
@@ -24,7 +24,7 @@ def swaphunt_only(version, reqs):
             and (r.extra or {}).get("paymentFlow") in (None, "authorization")]
 
 async def main():
-    client = x402Client().set_spend_controls({"max_amount_per_payment": "$0.005"})
+    client = x402Client().set_spend_controls({"max_amount_per_payment": "$0.001"})
     client.register_policy(swaphunt_only)
     signer = EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"]))
     register_exact_evm_client(client, signer, networks="eip155:8453")
@@ -42,7 +42,7 @@ import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
 const ALLOWLIST = new Set(["0xd6b585dd2f48263d08fb75ea28c1598d845d23a8"]); // SwapHunt's payTo; empty pays no one
-const PRICE = 5000n; // the advertised $0.005 in USDC units (6 decimals): never pay more
+const PRICE = 1000n; // the advertised $0.001 in USDC units (6 decimals): never pay more
 const USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const swaphuntOnly = (version: number, reqs: any[]) => reqs.filter((r) => version === 2 && r.scheme === "exact"
   && r.network === "eip155:8453" && r.asset.toLowerCase() === USDC_ON_BASE && ALLOWLIST.has(r.payTo.toLowerCase())
@@ -52,7 +52,7 @@ const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
 const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
   schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }],
   policies: [swaphuntOnly],
-  spendControls: { maxAmountPerPayment: "$0.005" },
+  spendControls: { maxAmountPerPayment: "$0.001" },
 });
 const res = await fetchWithPayment("https://x402.swaphunt.dev/v1/market/fear-greed");
 console.log(await res.json());
@@ -80,7 +80,7 @@ The scripts never pay unless you ask them to:
 
 What the scripts pay, and to whom, is fixed in the code, not taken from the API:
 
-- **At most the advertised price** ($0.005 for this endpoint). A 402 that asks for more is refused before anything is signed.
+- **At most the advertised price** ($0.001 for this endpoint). A 402 that asks for more is refused before anything is signed.
 - **Only SwapHunt's own address** (`0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`, the payTo allowlist). Any other payTo is refused; an empty allowlist pays no one.
 - **Only exact USDC on Base**, and only `paymentFlow` `authorization` (an `upfront` payment settles before the data is sent).
 - **Exactly the terms shown.** The paid request may not change the amount or payTo of the dry run.
@@ -97,7 +97,7 @@ cd python
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r requirements.txt
 .venv/bin/python quickstart.py          # dry run
-.venv/bin/python quickstart.py --pay    # pays $0.005
+.venv/bin/python quickstart.py --pay    # pays $0.001
 ```
 
 ## TypeScript
@@ -108,7 +108,7 @@ Requires Node.js 22.18+ (runs `.ts` files directly, no build step).
 cd typescript
 npm install
 node quickstart.ts          # dry run
-node quickstart.ts --pay    # pays $0.005
+node quickstart.ts --pay    # pays $0.001
 ```
 
 ## Expected output
@@ -116,16 +116,16 @@ node quickstart.ts --pay    # pays $0.005
 Dry run (both languages):
 
 ```
-Price: $0.005 USDC on eip155:8453, payTo 0x<swaphunt-address>
+Price: $0.001 USDC on eip155:8453, payTo 0x<swaphunt-address>
 Dry run: nothing paid. Re-run with --pay to pay.
 ```
 
 Paid call (Python; TypeScript prints the same data as a JS object):
 
 ```
-Price: $0.005 USDC on eip155:8453, payTo 0x<swaphunt-address>
+Price: $0.001 USDC on eip155:8453, payTo 0x<swaphunt-address>
 200 {'value': 30, 'label': 'Fear', 'timestamp': '2026-10-31T00:00:00', 'source': 'alternative.me', 'attribution': 'Data provided by Alternative.me Crypto Fear & Greed Index'}
-This run cost $0.005 (tx https://basescan.org/tx/0x<transaction-hash>)
+This run cost $0.001 (tx https://basescan.org/tx/0x<transaction-hash>)
 ```
 
 Open the basescan link to see the USDC transfer on-chain.

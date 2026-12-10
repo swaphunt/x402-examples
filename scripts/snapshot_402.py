@@ -2,7 +2,10 @@
 
 Maintainer tool. Sends one unpaid GET per endpoint to the SwapHunt x402 API and writes
 tests/fixtures/endpoints_402.json: the Base USDC price and payTo, and the query parameters
-the API declares in its Bazaar discovery extension. It pays nothing and signs nothing.
+the API declares in its Bazaar discovery extension. It also writes the same prices to
+mcp-server/src/swaphunt_mcp/prices.json, the built-in prices the tool descriptions show, so
+descriptions, fallback limits and test fixture all come from one snapshot of the live API.
+It pays nothing and signs nothing. After a price change: run it, commit both files, release.
 
 The endpoint list comes from mcp-server/src/swaphunt_mcp/server.py, so a tool for a route the
 API does not sell shows up here as an error.
@@ -22,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "mcp-server/src/swaphunt_mcp/server.py"
 OUT = ROOT / "tests/fixtures/endpoints_402.json"
+PRICES = ROOT / "mcp-server/src/swaphunt_mcp/prices.json"
 BASE_MAINNET = "eip155:8453"
 USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
 
@@ -54,9 +58,14 @@ def main() -> None:
         endpoints.append({"path": path, "amount": base_usdc["amount"], "pay_to": base_usdc["payTo"],
                           "params": params})
         print(f"{path:<40} {int(base_usdc['amount']) / 1e6:.3f} {', '.join(params) or '-'}")
-    OUT.write_text(json.dumps({"captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                               "base_url": base, "endpoints": endpoints}, indent=1) + "\n")
-    print(f"{len(endpoints)} endpoints -> {OUT.relative_to(ROOT)}")
+    captured_at = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    OUT.write_text(json.dumps({"captured_at": captured_at, "base_url": base, "endpoints": endpoints},
+                              indent=1) + "\n")
+    PRICES.write_text(json.dumps({
+        "comment": "Built-in USDC prices per route, from the live 402s. Written by scripts/snapshot_402.py.",
+        "captured_at": captured_at, "base_url": base,
+        "usd": {e["path"]: int(e["amount"]) / 1e6 for e in endpoints}}, indent=1) + "\n")
+    print(f"{len(endpoints)} endpoints -> {OUT.relative_to(ROOT)}, {PRICES.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

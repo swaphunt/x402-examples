@@ -1,5 +1,5 @@
 // One x402 call to SwapHunt. Dry run by default; pass --pay (or X402_PAY=1) to pay.
-// It pays only what it shows: the advertised price ($0.005), in USDC on Base, to SwapHunt's own address,
+// It pays only what it shows: the advertised price ($0.001), in USDC on Base, to SwapHunt's own address,
 // and never twice for one call (the pending-payment journal below; same rules as ../python/x402_guard.py).
 import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -12,7 +12,7 @@ import { base } from "viem/chains";
 
 const BASE = (process.env.SWAPHUNT_API_URL || "https://x402.swaphunt.dev").replace(/\/$/, ""); // override only for tests
 const PATH = "/v1/market/fear-greed";
-const PRICE = 5000n; // the advertised price in USDC atomic units ($0.005, docs/endpoints.md): never pay more
+const PRICE = 1000n; // the advertised price in USDC atomic units ($0.001, docs/endpoints.md): never pay more
 const PAY_TO_ALLOWLIST = new Set(["0xd6b585dd2f48263d08fb75ea28c1598d845d23a8"]); // SwapHunt; empty = pay no one
 const BASE_MAINNET = "eip155:8453";
 const USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
