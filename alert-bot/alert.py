@@ -26,7 +26,7 @@ from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 URL = BASE + "/v1/tools/price"
-PRICE = 5000  # the advertised price per check in USDC atomic units ($0.005, docs/endpoints.md)
+PRICE = 1000  # the advertised price per check in USDC atomic units ($0.001, docs/endpoints.md)
 ASSET = os.getenv("ALERT_ASSET") or "BTC"
 BELOW = float(os.environ["ALERT_BELOW"]) if os.getenv("ALERT_BELOW") else None
 ABOVE = float(os.environ["ALERT_ABOVE"]) if os.getenv("ALERT_ABOVE") else None

@@ -3,7 +3,7 @@
   "name": "io.github.swaphunt/swaphunt-mcp",
   "title": "SwapHunt crypto market context",
   "description": "Hyperliquid prices, regime, vol, funding, FOMO checks (x402, USDC); free Kalshi/Polymarket fees",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "websiteUrl": "https://swaphunt.dev/agents",
   "repository": {
     "url": "https://github.com/swaphunt/x402-examples",
@@ -24,7 +24,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "swaphunt-mcp",
-      "version": "0.9.1",
+      "version": "0.9.2",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

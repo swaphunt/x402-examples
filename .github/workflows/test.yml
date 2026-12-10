@@ -1,5 +1,5 @@
 # Tests the MCP server and the payment safety of every example against a local fake API
-# (tests/fake_swaphunt.py, which also fakes the Base RPC): no network to SwapHunt or Base, no money. Also builds the package with uv and runs the built wheel as uvx would. Publishes nothing;
+# (tests/fake_swaphunt.py, which also fakes the Base RPC): no network to SwapHunt or Base, no money. The live-prices job is the exception: unpaid requests to the live API only. Also builds the package with uv and runs the built wheel as uvx would. Publishes nothing;
 # publishing is publish-mcp.yml, on an mcp-v* tag only.
 name: test
 
@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"   # weekly: catches a live price change between PRs
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,6 +32,22 @@ jobs:
         working-directory: quickstart/typescript
       - run: pip install --require-hashes -r tests/requirements.txt
       - run: python -m pytest tests -q -rs
+
+  # The only job that talks to the live API: unpaid requests only (402 quotes and /.well-known/x402).
+  # Fails when a tool description shows another price than the live API.
+  live-prices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r tests/requirements.txt
+      - run: python -m pytest tests/test_live_prices.py -q -rs
+        env:
+          SWAPHUNT_LIVE: "1"
 
   package:
     runs-on: ubuntu-latest
