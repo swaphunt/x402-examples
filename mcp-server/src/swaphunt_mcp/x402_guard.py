@@ -5,30 +5,37 @@ so each folder works on its own; tests/test_payment_safety.py checks that the co
 
 1. payment_policy() lets the x402 client sign only: scheme exact, USDC on Base, a payTo on
    PAY_TO_ALLOWLIST (SwapHunt's own address; an empty allowlist pays no one), an amount no higher than
-   the advertised price, and paymentFlow "authorization" ("upfront" settles before the data is sent).
+   the advertised price, paymentFlow "authorization" ("upfront" settles before the data is sent), the
+   EIP-3009 transfer method and a maxTimeoutSeconds of at most MAX_TIMEOUT_SECONDS.
 2. PendingPayments keeps a small journal file. Every signed authorization is written to it before it
    is sent and removed once the API confirms settlement. An entry that stays behind (timeout, lost
    response, crash) has an unknown outcome, and no new payment is signed until it is reconciled:
    after the authorization's validBefore has passed on Base, the USDC contract's authorizationState
-   says whether its nonce was used (paid) or not (it can never be paid). A retry of the same call that
-   finds its earlier payment was settled pays nothing; the next call pays as usual.
+   says whether its nonce was used (paid) or not (it can never be paid). A call whose earlier payment
+   turned out to be settled (paid, data lost) is not paid again for as long as the process runs.
 3. If the API declares the payment-identifier extension, each payment carries an id that stays the
    same across attempts at the same call, so the API can deduplicate as well.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 try:
     import fcntl  # POSIX: the journal is locked across processes
-except ImportError:  # Windows: one process at a time
+except ImportError:
     fcntl = None
+try:
+    import msvcrt  # Windows: the same lock with msvcrt.locking
+except ImportError:
+    msvcrt = None
 
 SWAPHUNT_PAY_TO = "0xD6b585DD2F48263D08FB75EA28c1598d845d23a8"  # SwapHunt's receiving address on EVM chains
 PAY_TO_ALLOWLIST = frozenset({SWAPHUNT_PAY_TO.lower()})
@@ -36,7 +43,20 @@ BASE_MAINNET = "eip155:8453"
 USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"  # canonical USDC, 6 decimals
 AUTHORIZATION_STATE = "0xe94a0102"  # USDC authorizationState(address,bytes32), EIP-3009
 PAYMENT_IDENTIFIER = "payment-identifier"
-STALE_RESERVATION = 600  # seconds: a reservation that never got signed is dropped after this
+STALE_RESERVATION = 600  # seconds: an unsigned reservation of a process that cannot be checked is dropped after this
+MAX_TIMEOUT_SECONDS = 300  # longest validity window signed; SwapHunt's own 402s ask for 300
+
+
+def max_spend_from_env(default: str = "0.10") -> float:
+    """MAX_SPEND_USD as a number. Raises ValueError unless it is a finite number >= 0 (empty counts as unset)."""
+    raw = (os.getenv("MAX_SPEND_USD") or "").strip() or default
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ValueError(f"MAX_SPEND_USD={raw!r} is not a number") from None
+    if not value.is_finite() or value < 0:
+        raise ValueError(f"MAX_SPEND_USD={raw!r} must be a finite number of USD, 0 or more")
+    return float(value)
 
 
 def usd(atomic: int | str) -> str:
@@ -62,6 +82,13 @@ def refusal(req: Any, max_amount: int, allowlist: frozenset[str] = PAY_TO_ALLOWL
     flow = (req.extra or {}).get("paymentFlow")
     if flow not in (None, "authorization"):
         return f'paymentFlow "{flow}" settles before the data is sent; only "authorization" is paid'
+    method = (req.extra or {}).get("assetTransferMethod")
+    if method not in (None, "eip3009"):
+        return f'assetTransferMethod "{method}" is not paid; only EIP-3009 authorizations are'
+    timeout = getattr(req, "max_timeout_seconds", None)
+    if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout)
+            or not 1 <= timeout <= MAX_TIMEOUT_SECONDS):
+        return f"maxTimeoutSeconds {timeout!r} is outside 1..{MAX_TIMEOUT_SECONDS}"
     return None
 
 
@@ -92,6 +119,39 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _lock(f) -> None:
+    """Exclusive lock on an open lock file, across processes (POSIX flock, Windows msvcrt.locking)."""
+    if fcntl:
+        fcntl.flock(f, fcntl.LOCK_EX)
+    elif msvcrt:
+        f.seek(0)
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # retries for about 10 s, then raises
+                return
+            except OSError:
+                continue
+
+
+def _unlock(f) -> None:
+    if fcntl:
+        fcntl.flock(f, fcntl.LOCK_UN)
+    elif msvcrt:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _fsync_dir(path: str) -> None:
+    """Make a rename in `path` durable (POSIX; Windows has no directory handles for this)."""
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _host_only(url: str) -> str:
@@ -136,14 +196,14 @@ class PendingPayments:
         self.path = os.path.expanduser(path)
         self.rpc_url = rpc_url or os.getenv("BASE_RPC_URL") or "https://mainnet.base.org"
         self._mine: set[str] = set()  # reservations this process is paying right now
+        self._lost: dict[str, str] = {}  # call key -> why it is not paid again while this process runs
 
     @contextmanager
     def _state(self):
         """The journal, read and written back under an exclusive lock."""
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        with open(self.path + ".lock", "a") as lock:
-            if fcntl:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(self.path + ".lock", "a+") as lock:
+            _lock(lock)
             try:
                 try:
                     with open(self.path) as f:
@@ -156,10 +216,12 @@ class PendingPayments:
                 tmp = f"{self.path}.{os.getpid()}.tmp"
                 with open(tmp, "w") as f:
                     json.dump(state, f, indent=1)
+                    f.flush()
+                    os.fsync(f.fileno())  # on disk before it replaces the journal
                 os.replace(tmp, self.path)
+                _fsync_dir(os.path.dirname(self.path) or ".")
             finally:
-                if fcntl:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+                _unlock(lock)
 
     def begin(self, key: str) -> tuple[dict, list[str]]:
         """Reserve a payment for the call `key` (e.g. path and query).
@@ -170,6 +232,8 @@ class PendingPayments:
         """
         notes: list[str] = []
         blocked = None
+        if key in self._lost:
+            raise PaymentBlocked(self._lost[key])
         with self._state() as state:
             now = time.time()
             for e in list(state["entries"]):
@@ -179,10 +243,14 @@ class PendingPayments:
                         break
                     continue
                 if not e.get("nonce"):  # reserved by another process, not signed (yet)
-                    if now - e["created"] < STALE_RESERVATION and _alive(e["pid"]) and e["pid"] != os.getpid():
-                        blocked = f"another process is paying for {e['key']} right now; try again in a moment"
+                    if e["pid"] != os.getpid() and _alive(e["pid"]) and (
+                            os.name == "posix" or now - e["created"] < STALE_RESERVATION):
+                        # A living process may still sign it: never dropped while it runs (on Windows, where
+                        # that cannot be checked, after STALE_RESERVATION).
+                        blocked = (f"another process (pid {e['pid']}) is paying for {e['key']} right now; "
+                                   "try again in a moment")
                         break
-                    state["entries"].remove(e)  # it never signed anything
+                    state["entries"].remove(e)  # its process is gone, so it never signs anything
                     continue
                 what = f"an earlier payment of {usd(e['amount'])} for {e['key']}"
                 try:
@@ -200,8 +268,10 @@ class PendingPayments:
                 if used:
                     note = (f"{what} (signed {_when(e['signed'])}) was settled: it was paid, but its data was lost. "
                             f"See the wallet {e['from']} on basescan.org")
+                    self._lost[e["key"]] = (f"{note}. This call is not paid again while this process runs, so a "
+                                            "retry cannot pay twice")
                     if e["key"] == key:
-                        blocked = note + ". This retry pays nothing; run the call again to pay for fresh data"
+                        blocked = self._lost[key]
                         break
                 else:
                     note = f"{what} (signed {_when(e['signed'])}) never settled: it was not paid and now never can be"

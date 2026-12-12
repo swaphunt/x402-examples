@@ -43,7 +43,8 @@ FG, FUND, REGIME = usd("/v1/market/fear-greed"), usd("/v1/derivatives/funding-ra
 HALVING, SESSION = usd("/v1/market/halving"), usd("/v1/context/session")
 FREE_TOOLS = {"get_spending", "pm_fees"}  # local, never call the API
 REQUIRED_ARGS = {"is_this_a_breakout": {"level": 1.0}, "is_this_support": {"level": 1.0}}
-ENV_KEYS = ("FAKE_PRICE_FACTOR", "FAKE_PAY_TO", "FAKE_SWITCH_PAY_TO", "FAKE_STATUS", "X402_PAY", "PRIVATE_KEY",
+ENV_KEYS = ("FAKE_PRICE_FACTOR", "FAKE_LIST_FACTOR", "FAKE_LIST_STATUS", "FAKE_PAY_TO", "FAKE_SWITCH_PAY_TO",
+            "FAKE_STATUS", "X402_PAY", "PRIVATE_KEY",
             "PRIVATE_KEY_FILE", "MAX_SPEND_USD", "PAYTO_ALLOWLIST", "SWAPHUNT_API_URL", "BASE_RPC_URL",
             "X402_PENDING_FILE")
 # Requests to anything but the local fake go to a dead proxy: the tests never reach the live API or Base.
@@ -259,7 +260,8 @@ def test_refuses_price_above_advertised(api, key, monkeypatch):
     _, _, (res, dry) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY": key, "MAX_SPEND_USD": "1"},
                                [("get_funding_rates", {}), ("get_spending", {})])
     assert res["error"].startswith(f"Refused: /v1/derivatives/funding-rates now costs ${2 * FUND:.3f}, more than the "
-                                   f"advertised ${FUND:.3f} (the API's price list)")
+                                   f"${FUND:.3f} listed in this release of swaphunt-mcp ({VERSION}). "
+                                   "Update swaphunt-mcp to pay the new price.")
     assert signed_requests() == [] and dry["spent_usd"] == 0
     _, _, (res,) = mcp_run({}, [("get_funding_rates", {})])  # a dry run reports the refusal too
     assert res["error"].startswith("Refused:")
@@ -282,23 +284,40 @@ def test_failed_paid_call_counts_as_possibly_paid(api, key, monkeypatch):
 
 # --- Advertised prices from /.well-known/x402 --------------------------------
 
-def test_price_change_in_the_price_list_needs_no_release(api, key, monkeypatch):
-    # The API doubles a price and lists it in /.well-known/x402: the same release pays it.
+def test_price_change_in_the_price_list_needs_a_release(api, key, monkeypatch):
+    # The API doubles a price and lists it in /.well-known/x402: the built-in price (the one in the tool's
+    # description) is a hard limit, so this release refuses before signing and says what to do.
     monkeypatch.setenv("FAKE_PRICE_FACTOR", "2")
     monkeypatch.setenv("FAKE_LIST_FACTOR", "2")
-    _, _, (res, dry) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY": key, "MAX_SPEND_USD": "1"},
-                               [("get_funding_rates", {}), ("get_trading_session", {})])
-    assert res["cost_usd"] == pytest.approx(2 * FUND) and dry["cost_usd"] == pytest.approx(2 * SESSION)
-    assert [p["amount"] for p in fake_swaphunt.paid_log] == [str(round(2 * FUND * 1e6)), str(round(2 * SESSION * 1e6))]
+    _, tools, (res, session, spending) = mcp_run(
+        {"X402_PAY": "1", "PRIVATE_KEY": key, "MAX_SPEND_USD": "1"},
+        [("get_funding_rates", {}), ("get_trading_session", {}), ("get_spending", {})])
+    described = advertised(next(t for t in tools if t.name == "get_funding_rates").description)
+    assert described == FUND
+    assert res["error"] == (f"Refused: /v1/derivatives/funding-rates now costs ${2 * FUND:.3f}, more than the "
+                            f"${FUND:.3f} listed in this release of swaphunt-mcp ({VERSION}). Update swaphunt-mcp "
+                            "to pay the new price. Nothing was signed or paid.")
+    assert session["error"].startswith(f"Refused: /v1/context/session now costs ${2 * SESSION:.3f}")
+    assert signed_requests() == [] and fake_swaphunt.paid_log == [] and spending["spent_usd"] == 0
+    _, _, (dry,) = mcp_run({}, [("get_funding_rates", {})])  # a dry run shows the refusal as well
+    assert "Update swaphunt-mcp" in dry["error"]
+
+
+def test_lower_live_price_is_paid(api, key, monkeypatch):
+    monkeypatch.setenv("FAKE_PRICE_FACTOR", "0.5")
+    monkeypatch.setenv("FAKE_LIST_FACTOR", "0.5")
+    _, _, (res,) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY": key}, [("get_funding_rates", {})])
+    assert res["cost_usd"] == pytest.approx(FUND / 2)
+    half = int(ENDPOINTS["/v1/derivatives/funding-rates"]["amount"]) // 2
+    assert [p["amount"] for p in fake_swaphunt.paid_log] == [str(half)]
 
 
 def test_refuses_a_402_above_the_price_list(api, key, monkeypatch):
-    monkeypatch.setenv("FAKE_PRICE_FACTOR", "3")
-    monkeypatch.setenv("FAKE_LIST_FACTOR", "2")  # the list allows more than the built-in price, the 402 more still
+    monkeypatch.setenv("FAKE_LIST_FACTOR", "0.5")  # the list lowers the price; the 402 still asks the built-in one
     _, _, (res, spending) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY": key, "MAX_SPEND_USD": "1"},
                                     [("get_funding_rates", {}), ("get_spending", {})])
-    assert res["error"].startswith(f"Refused: /v1/derivatives/funding-rates now costs ${3 * FUND:.3f}, more than the "
-                                   f"advertised ${2 * FUND:.3f} (the API's price list)")
+    assert res["error"].startswith(f"Refused: /v1/derivatives/funding-rates now costs ${FUND:.3f}, more than the "
+                                   f"advertised ${FUND / 2:.3f} (the API's price list)")
     assert signed_requests() == [] and spending["spent_usd"] == 0
 
 
@@ -309,8 +328,8 @@ def test_price_list_unavailable_falls_back_to_built_in_prices(api, key, monkeypa
     monkeypatch.setenv("FAKE_PRICE_FACTOR", "2")
     monkeypatch.setenv("FAKE_LIST_FACTOR", "2")  # ignored: the list cannot be fetched
     _, _, (res,) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY": key, "MAX_SPEND_USD": "1"}, [("get_fear_greed", {})])
-    assert res["error"].startswith(f"Refused: /v1/market/fear-greed now costs ${2 * FG:.3f}, more than the advertised "
-                                   f"${FG:.3f} (the price built into this release)")
+    assert res["error"].startswith(f"Refused: /v1/market/fear-greed now costs ${2 * FG:.3f}, more than the "
+                                   f"${FG:.3f} listed in this release of swaphunt-mcp")
     assert len(fake_swaphunt.paid_log) == 1
 
 
@@ -321,13 +340,17 @@ def test_price_list_is_fetched_once_per_hour_not_per_call(api, key):
 
 
 def test_refuses_a_price_above_max_spend(api, key, monkeypatch):
-    monkeypatch.setenv("FAKE_PRICE_FACTOR", "10")
-    monkeypatch.setenv("FAKE_LIST_FACTOR", "10")  # listed, but more than the user's cap
-    cap = round(5 * FUND, 6)  # above the built-in price, below the listed one
+    cap = round(FUND / 2, 6)  # the advertised price, but more than the user's cap
     _, _, (res,) = mcp_run({"MAX_SPEND_USD": f"{cap:g}"}, [("get_funding_rates", {})])
-    assert res["error"].startswith(f"Refused: /v1/derivatives/funding-rates costs ${10 * FUND:.3f}, more than "
+    assert res["error"].startswith(f"Refused: /v1/derivatives/funding-rates costs ${FUND:.3f}, more than "
                                    f"MAX_SPEND_USD=${cap:g}")
     assert signed_requests() == []
+
+
+@pytest.mark.parametrize("cap", ["nan", "NaN", "inf", "-inf", "-0.5", "lots"])
+def test_max_spend_must_be_a_finite_amount(api, cap):
+    r = run_cli("--version", env={"MAX_SPEND_USD": cap})
+    assert r.returncode == 1 and f"MAX_SPEND_USD={cap!r}" in r.stderr, r.stderr
 
 
 # --- PAYTO_ALLOWLIST ----------------------------------------------------------
@@ -374,6 +397,40 @@ def test_check_compares_prices_and_pays_nothing(api, monkeypatch):
 def test_pay_without_key_refuses_to_start(api):
     r = run_cli(env={"X402_PAY": "1"})
     assert r.returncode == 1 and "needs PRIVATE_KEY or PRIVATE_KEY_FILE" in r.stderr
+
+
+def _key_file(tmp_path, key: str, mode: int):
+    f = tmp_path / "wallet.key"
+    f.write_text(key + "\n")
+    f.chmod(mode)
+    return f
+
+
+def test_private_key_file_pays_and_never_enters_the_environment(api, key, tmp_path):
+    f = _key_file(tmp_path, key, 0o600)
+    _, _, (res,) = mcp_run({"X402_PAY": "1", "PRIVATE_KEY_FILE": str(f)}, [("get_fear_greed", {})])
+    assert res["cost_usd"] == FG and len(fake_swaphunt.paid_log) == 1
+    probe = "import os, swaphunt_mcp.server as s; print('PRIVATE_KEY' in os.environ, s._private_key is None)"
+    for pay in ("", "1"):  # not read at import, and never copied into os.environ
+        r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60,
+                           env=server_env({"X402_PAY": pay, "PRIVATE_KEY_FILE": str(f)}))
+        assert r.stdout.split() == ["False", "True"], r.stdout + r.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are POSIX")
+def test_private_key_file_readable_by_others_is_refused(api, key, tmp_path):
+    f = _key_file(tmp_path, key, 0o644)
+    r = run_cli(env={"X402_PAY": "1", "PRIVATE_KEY_FILE": str(f)})
+    assert r.returncode == 1 and f"chmod 600 {f}" in r.stderr and key not in r.stderr
+    _, _, (dry,) = mcp_run({"PRIVATE_KEY_FILE": str(f)}, [("get_fear_greed", {})])
+    assert dry["dry_run"] is True, "a dry run never reads the key file"
+    assert signed_requests() == []
+
+
+def test_private_key_and_key_file_together_are_refused(api, key, tmp_path):
+    f = _key_file(tmp_path, key, 0o600)
+    r = run_cli(env={"X402_PAY": "1", "PRIVATE_KEY": key, "PRIVATE_KEY_FILE": str(f)})
+    assert r.returncode == 1 and "not both" in r.stderr
 
 
 # --- Package metadata ---------------------------------------------------------
@@ -441,7 +498,7 @@ def test_pm_fees_break_even_matches_pmfees_readme(api):
 
 def test_pm_fees_rejects_invalid_orders_with_pmfees_messages(api):
     calls = [
-        ("pm_fees", {"platform": "kalshi", "price": 0.5, "contracts": 1.5}),
+        ("pm_fees", {"platform": "kalshi", "price": 0.5, "contracts": 1.555}),
         ("pm_fees", {"platform": "polymarket-us", "price": 0.5, "contracts": 1.255}),
         ("pm_fees", {"platform": "polymarket", "price": 0.5, "contracts": 10}),
         ("pm_fees", {"platform": "kalshi", "price": 1.2, "contracts": 1}),
@@ -450,7 +507,7 @@ def test_pm_fees_rejects_invalid_orders_with_pmfees_messages(api):
     _, _, results = mcp_run({}, calls)
     msgs = [r["message"] for r in results]
     assert all(r["error"] == "invalid_input" for r in results), results
-    assert "multiple of 1 on kalshi" in msgs[0]
+    assert "multiple of 0.01 on kalshi" in msgs[0]
     assert "multiple of 0.01 on polymarket-us" in msgs[1]
     assert "needs a category" in msgs[2] and "Crypto" in msgs[2]
     assert "price must be between 0 and 1" in msgs[3]

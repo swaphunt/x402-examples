@@ -17,6 +17,11 @@ Test knobs (environment, read on every request):
     FAKE_LIST_STATUS    status for /.well-known/x402 (e.g. 503: the price list is unavailable)
     FAKE_SWITCH_PRICE_FACTOR  multiply prices from the second 402 on (a price raise after the dry run)
     FAKE_PAYMENT_FLOW   put this paymentFlow in the requirements' extra (e.g. upfront)
+    FAKE_TRANSFER_METHOD  put this assetTransferMethod in the requirements' extra (e.g. permit2)
+    FAKE_MAX_TIMEOUT    maxTimeoutSeconds in the requirements (default 300, like the live 402s)
+    FAKE_REDIRECT       all: answer endpoint requests with a 302 to /moved/<path> on this server; signed: only
+                        requests that carry a PAYMENT-SIGNATURE. Requests that arrive at /moved/ are logged
+                        with "moved": True (a client that follows redirects ends up there)
     FAKE_PAYMENT_ID     1: declare the payment-identifier extension in every 402
     FAKE_SETTLE_THEN_STATUS  settle a valid payment, then answer this status without a receipt
                         (the response is lost after the money moved)
@@ -70,8 +75,11 @@ def requirements(e: dict) -> PaymentRequirements:
     extra = {"name": "USD Coin", "version": "2"}
     if os.getenv("FAKE_PAYMENT_FLOW"):
         extra["paymentFlow"] = os.environ["FAKE_PAYMENT_FLOW"]
+    if os.getenv("FAKE_TRANSFER_METHOD"):
+        extra["assetTransferMethod"] = os.environ["FAKE_TRANSFER_METHOD"]
     return PaymentRequirements(scheme="exact", network="eip155:8453", asset=USDC, amount=str(amount),
-                               pay_to=pay_to, max_timeout_seconds=60, extra=extra)
+                               pay_to=pay_to, max_timeout_seconds=int(os.getenv("FAKE_MAX_TIMEOUT", "300")),
+                               extra=extra)
 
 
 def payment_id(payload) -> str | None:
@@ -131,13 +139,18 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/.well-known/x402":
             return self.price_list()
-        e = ENDPOINTS.get(url.path)
+        moved = url.path.startswith("/moved/")
+        path = url.path.removeprefix("/moved") if moved else url.path
+        e = ENDPOINTS.get(path)
         if e is None:
             return self._send(404, {"detail": "Not Found"})
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         sig = self.headers.get("PAYMENT-SIGNATURE")
-        entry = {"path": url.path, "query": query, "user_agent": self.headers.get("User-Agent", ""),
-                 "signed": bool(sig)}
+        redirect = os.getenv("FAKE_REDIRECT")
+        if not moved and (redirect == "all" or (redirect == "signed" and sig)):
+            return self._send(302, {}, {"Location": "/moved" + self.path})
+        entry = {"path": path, "query": query, "user_agent": self.headers.get("User-Agent", ""),
+                 "signed": bool(sig), "moved": moved}
         if sig:
             signed = decode_payment_signature_header(sig)
             entry.update(nonce=signed.payload["authorization"]["nonce"], payment_id=payment_id(signed))
@@ -166,14 +179,14 @@ class Handler(BaseHTTPRequestHandler):
         status = int(os.getenv("FAKE_STATUS", "200"))
         if status != 200:
             return self._send(status, {"error": "fake failure"})
-        paid_log.append({"path": url.path, "amount": req.amount, "from": auth["from"], "to": auth["to"],
+        paid_log.append({"path": path, "amount": req.amount, "from": auth["from"], "to": auth["to"],
                          "nonce": auth["nonce"].lower(), "payment_id": payment_id(payload)})
         if os.getenv("FAKE_SETTLE_THEN_STATUS"):
             return self._send(int(os.environ["FAKE_SETTLE_THEN_STATUS"]), {"error": "fake failure after settling"})
         tx = "0x" + hashlib.sha256(sig.encode()).hexdigest()
         settle = SettleResponse(success=True, transaction=tx, network="eip155:8453", payer=auth["from"])
-        body = {"path": url.path, "query": query, "source": "fake"}
-        if url.path == "/v1/tools/price":
+        body = {"path": path, "query": query, "source": "fake"}
+        if path == "/v1/tools/price":
             body["price"] = 1.0  # what alert-bot reads
         if os.getenv("FAKE_BAD_BODY") == "1":
             raw = b"not json"

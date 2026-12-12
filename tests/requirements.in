@@ -2,5 +2,17 @@
 # tests/test_dependency_locks.py) plus pytest. Lock: tests/requirements.txt, via scripts/lock_deps.sh.
 x402[httpx,evm]==2.29.0
 mcp==2.3.0
-pmfees==0.3.1
+pmfees==0.5.0
+eth-account==0.14.0
+eth-keys==0.8.0
+eth-keyfile==0.10.0
+eth-utils==6.0.0
+eth-abi==6.0.0
+eth-hash[pycryptodome]==0.8.0
+eth-rlp==3.0.0
+rlp==5.0.0
+hexbytes==2.0.0
+pycryptodome==3.24.1
+web3==8.0.0
+httpx==0.29.0
 pytest==8.4.2

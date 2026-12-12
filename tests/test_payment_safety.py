@@ -120,6 +120,10 @@ def test_allowlist_is_swaphunts_own_address():
     (dict(asset="0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"), None, "only exact USDC on Base"),
     (dict(extra={"name": "USD Coin", "version": "2", "paymentFlow": "upfront"}), None, "upfront"),
     (dict(extra={"name": "USD Coin", "version": "2", "paymentFlow": "escrow"}), None, "escrow"),
+    (dict(extra={"name": "USD Coin", "version": "2", "assetTransferMethod": "permit2"}), None, "permit2"),
+    (dict(max_timeout_seconds=0), None, "maxTimeoutSeconds 0 is outside 1..300"),
+    (dict(max_timeout_seconds=301), None, "maxTimeoutSeconds 301 is outside 1..300"),
+    (dict(max_timeout_seconds=10_000_000_000), None, "outside 1..300"),  # about 317 years
 ])
 def test_policy_refuses(req, allowlist, reason):
     g = _guard()
@@ -133,12 +137,104 @@ def test_policy_refuses(req, allowlist, reason):
 def test_policy_accepts_the_advertised_terms_and_never_v1():
     g = _guard()
     ok = [_req(), _req(amount="4000", pay_to=PAY_TO.lower()),
-          _req(extra={"name": "USD Coin", "version": "2", "paymentFlow": "authorization"})]
+          _req(extra={"name": "USD Coin", "version": "2", "paymentFlow": "authorization"}),
+          _req(extra={"name": "USD Coin", "version": "2", "assetTransferMethod": "eip3009"}),
+          _req(max_timeout_seconds=1), _req(max_timeout_seconds=300)]
     assert all(g.refusal(r, 5000) is None for r in ok)
     assert g.payment_policy(5000)(2, ok) == ok
     assert g.payment_policy(5000)(1, ok) == [], "x402 v1 requirements are never paid"
     quote = _req()
     assert g.payment_policy(5000, quote)(2, [_req(amount="4000"), quote]) == [quote], "locked to the quote"
+
+
+@pytest.mark.parametrize("value, ok", [
+    (None, 0.10), ("", 0.10), ("0", 0.0), ("0.25", 0.25), (" 1 ", 1.0),
+    ("nan", None), ("NaN", None), ("inf", None), ("-inf", None), ("Infinity", None), ("-0.01", None),
+    ("ten", None), ("1,5", None),
+])
+def test_max_spend_must_be_a_finite_amount(monkeypatch, value, ok):
+    g = _guard()
+    if value is None:
+        monkeypatch.delenv("MAX_SPEND_USD", raising=False)
+    else:
+        monkeypatch.setenv("MAX_SPEND_USD", value)
+    if ok is None:
+        with pytest.raises(ValueError, match="MAX_SPEND_USD"):
+            g.max_spend_from_env()
+    else:
+        assert g.max_spend_from_env() == ok
+
+
+def _signed_entry(key: str) -> dict:
+    return {"id": "e1", "key": key, "pid": 1, "created": time.time() - 3600, "payment_id": "swaphunt_x",
+            "nonce": "0x" + "11" * 32, "from": "0x" + "22" * 20, "valid_before": int(time.time()) - 120,
+            "amount": 1000, "pay_to": PAY_TO, "signed": time.time() - 3600}
+
+
+def test_settled_lost_payment_is_never_paid_again_in_the_same_process(tmp_path, monkeypatch):
+    g = _guard()
+    path = tmp_path / "pending.json"
+    path.write_text(json.dumps({"entries": [_signed_entry("GET /a")], "payment_ids": {}}))
+    monkeypatch.setattr(g, "authorization_used", lambda *a: True)  # the nonce was used: paid, data lost
+    pending = g.PendingPayments(str(path))
+    for _ in range(3):  # the retry, and every later attempt while the process runs
+        with pytest.raises(g.PaymentBlocked) as e:
+            pending.begin("GET /a")
+        assert "was settled" in str(e.value) and "not paid again while this process runs" in str(e.value)
+        assert "run" not in str(e.value).replace("runs", ""), "never invites another paid call"
+    entry, _ = pending.begin("GET /b")  # other calls pay as usual
+    pending.finish(entry, settled=True)
+    assert json.loads(path.read_text())["entries"] == []
+
+
+def test_settled_lost_payment_found_by_another_call_blocks_its_own_call(tmp_path, monkeypatch):
+    g = _guard()
+    path = tmp_path / "pending.json"
+    path.write_text(json.dumps({"entries": [_signed_entry("GET /a")], "payment_ids": {}}))
+    monkeypatch.setattr(g, "authorization_used", lambda *a: True)
+    pending = g.PendingPayments(str(path))
+    entry, notes = pending.begin("GET /b")  # reconciles /a on the way
+    assert any("was settled" in n for n in notes)
+    pending.finish(entry, settled=True)
+    with pytest.raises(g.PaymentBlocked, match="not paid again"):
+        pending.begin("GET /a")
+
+
+def test_reservation_of_a_living_process_is_never_dropped(tmp_path):
+    g = _guard()
+    path = tmp_path / "pending.json"
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        old = {"id": "r1", "key": "GET /a", "pid": child.pid, "created": time.time() - 10 * g.STALE_RESERVATION,
+               "payment_id": "swaphunt_x"}
+        path.write_text(json.dumps({"entries": [old], "payment_ids": {}}))
+        with pytest.raises(g.PaymentBlocked, match=f"pid {child.pid}"):
+            g.PendingPayments(str(path)).begin("GET /b")
+    finally:
+        child.kill()
+        child.wait()
+    entry, _ = g.PendingPayments(str(path)).begin("GET /b")  # its process is gone: dropped
+    assert [e["id"] for e in json.loads(path.read_text())["entries"]] == [entry["id"]]
+
+
+def test_journal_is_synced_to_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    g = _guard()
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(g.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(g.os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1])
+    g.PendingPayments(str(tmp_path / "pending.json")).begin("GET /a")
+    assert events[:2] == ["fsync", "replace"] and events.count("fsync") >= 2  # file, then its directory
+
+
+def test_journal_is_locked_on_windows_too(tmp_path, monkeypatch):
+    g = _guard()
+    calls = []
+    fake = SimpleNamespace(LK_LOCK=1, LK_UNLCK=0, locking=lambda fd, mode, n: calls.append((mode, n)))
+    monkeypatch.setattr(g, "fcntl", None)
+    monkeypatch.setattr(g, "msvcrt", fake)
+    g.PendingPayments(str(tmp_path / "pending.json")).begin("GET /a")
+    assert calls == [(1, 1), (0, 1)], "locked before the journal is read, unlocked after it is written"
 
 
 def test_authorization_state_selector():
@@ -194,6 +290,9 @@ def test_quickstart_never_signs_other_terms_than_shown(api, key, monkeypatch, la
     ({"FAKE_PAY_TO": OTHER_PAY_TO}, "not in the allowlist"),
     ({"FAKE_PRICE_FACTOR": "2"}, "more than the advertised"),
     ({"FAKE_PAYMENT_FLOW": "upfront"}, "upfront"),
+    ({"FAKE_TRANSFER_METHOD": "permit2"}, "permit2"),
+    ({"FAKE_MAX_TIMEOUT": "10000000000"}, "maxTimeoutSeconds"),
+    ({"FAKE_MAX_TIMEOUT": "0"}, "maxTimeoutSeconds"),
 ])
 def test_quickstart_refuses_before_signing(api, key, monkeypatch, lang, knobs, reason):
     for k, v in knobs.items():
@@ -221,11 +320,25 @@ def test_quickstart_retry_after_lost_response_never_pays_twice(api, key, monkeyp
     reconciled = quickstart(lang, "--pay", env={"PRIVATE_KEY": key})
     out = reconciled.stdout + reconciled.stderr
     assert reconciled.returncode != 0 and "was settled" in out, out
+    assert "run again" not in out and "run the call again" not in out, "never invites another paid call"
     assert len(signed()) == 1 and len(fake_swaphunt.paid_log) == 1, "the retry of a paid call does not pay again"
 
     again = quickstart(lang, "--pay", env={"PRIVATE_KEY": key})  # a new, deliberate run pays normally
     assert again.returncode == 0, again.stdout + again.stderr
     assert len(fake_swaphunt.paid_log) == 2
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_quickstart_never_follows_a_redirect(api, key, monkeypatch, lang):
+    monkeypatch.setenv("FAKE_REDIRECT", "all")  # the 402 itself is behind a redirect
+    r = quickstart(lang, "--pay", env={"PRIVATE_KEY": key})
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert signed() == [] and not any(e["moved"] for e in fake_swaphunt.requests_log)
+    monkeypatch.setenv("FAKE_REDIRECT", "signed")  # the paid request is redirected
+    r = quickstart(lang, "--pay", env={"PRIVATE_KEY": key})
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert not any(e["moved"] for e in fake_swaphunt.requests_log), "the signature never follows a redirect"
+    assert fake_swaphunt.paid_log == []
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -288,11 +401,20 @@ def test_alert_pays_the_advertised_price_once(api, key):
 
 
 @pytest.mark.parametrize("knob, value", [("FAKE_SWITCH_PAY_TO", OTHER_PAY_TO), ("FAKE_PAY_TO", OTHER_PAY_TO),
-                                          ("FAKE_PRICE_FACTOR", "2"), ("FAKE_PAYMENT_FLOW", "upfront")])
+                                          ("FAKE_PRICE_FACTOR", "2"), ("FAKE_PAYMENT_FLOW", "upfront"),
+                                          ("FAKE_MAX_TIMEOUT", "10000000000"), ("FAKE_TRANSFER_METHOD", "permit2")])
 def test_alert_refuses_other_terms(api, key, monkeypatch, knob, value):
     monkeypatch.setenv(knob, value)
     r = alert("--pay", "--once", env={"PRIVATE_KEY": key}, tmp=api.tmp)
     assert r.returncode != 0, r.stdout + r.stderr
+    assert signed() == [] and fake_swaphunt.paid_log == []
+
+
+@pytest.mark.parametrize("cap", ["nan", "inf", "-1"])
+def test_alert_and_brief_refuse_a_cap_that_is_not_a_finite_amount(api, key, cap):
+    for r in (alert("--pay", "--once", env={"PRIVATE_KEY": key, "MAX_SPEND_USD": cap}, tmp=api.tmp),
+              brief("--pay", env={"PRIVATE_KEY": key, "MAX_SPEND_USD": cap})):
+        assert r.returncode != 0 and "MAX_SPEND_USD" in r.stderr, r.stdout + r.stderr
     assert signed() == [] and fake_swaphunt.paid_log == []
 
 
@@ -415,9 +537,22 @@ def test_mcp_unknown_outcome_blocks_new_payments_in_the_session_and_after_restar
     (restarted,) = mcp(env, [("get_fear_greed", {})])  # a new server process remembers it
     assert "outcome is unknown" in restarted["error"] and len(signed()) == 1
     expire_pending(api.pending)
-    reconciled, fresh = mcp(env, [("get_fear_greed", {}), ("get_fear_greed", {})])
+    reconciled, retry, other = mcp(env, [("get_fear_greed", {}), ("get_fear_greed", {}), ("get_halving", {})])
     assert reconciled["error"].startswith("Not paid:") and "was settled" in reconciled["error"]
-    assert fresh["cost_usd"] == int(FG_AMOUNT) / 1e6 and len(fake_swaphunt.paid_log) == 2
+    assert "run" not in reconciled["error"].replace("runs", ""), "never invites the agent to pay again"
+    assert retry["error"].startswith("Not paid:") and "not paid again while this process runs" in retry["error"]
+    assert other["cost_usd"] > 0, "other calls pay as usual"
+    assert [p["path"] for p in fake_swaphunt.paid_log] == ["/v1/market/fear-greed", "/v1/market/halving"]
+
+
+def test_mcp_refuses_terms_the_guard_refuses(api, key, monkeypatch):
+    for knob, value, reason in [("FAKE_MAX_TIMEOUT", "10000000000", "maxTimeoutSeconds"),
+                                ("FAKE_TRANSFER_METHOD", "permit2", "permit2")]:
+        monkeypatch.setenv(knob, value)
+        (res,) = mcp({"X402_PAY": "1", "PRIVATE_KEY": key}, [("get_fear_greed", {})])
+        assert res["error"].startswith("Refused:") and reason in res["error"], res
+        monkeypatch.delenv(knob)
+    assert signed() == []
 
 
 def test_mcp_overlapping_identical_calls_pay_once(api, key, monkeypatch):

@@ -19,11 +19,25 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 # Exact pins: `uvx swaphunt-mcp` runs in its own environment, so pinning costs nothing
-# and means every user gets the versions this release was tested with.
+# and means every user gets the versions this release was tested with. The payment stack (everything
+# that handles the private key, signs or sends a payment) is pinned too, not only the direct dependencies:
+# the same versions as the hash-locked tests/requirements.txt (tests/test_dependency_locks.py checks it).
 dependencies = [
     "mcp==2.3.0",
-    "pmfees==0.3.1",
+    "pmfees==0.5.0",
     "x402[httpx,evm]==2.29.0",
+    "eth-account==0.14.0",
+    "eth-keys==0.8.0",
+    "eth-keyfile==0.10.0",
+    "eth-utils==6.0.0",
+    "eth-abi==6.0.0",
+    "eth-hash[pycryptodome]==0.8.0",
+    "eth-rlp==3.0.0",
+    "rlp==5.0.0",
+    "hexbytes==2.0.0",
+    "pycryptodome==3.24.1",
+    "web3==8.0.0",
+    "httpx==0.29.0",
 ]
 
 [project.urls]

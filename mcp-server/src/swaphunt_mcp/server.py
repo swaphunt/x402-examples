@@ -9,9 +9,10 @@ No double payment: every signed payment is journaled (X402_PENDING_FILE) until t
 with an unknown outcome blocks new payments until it is reconciled on Base (BASE_RPC_URL) after it expires,
 also across restarts, and two identical calls at the same time pay once. See x402_guard.py.
 
-Prices: the price a call may cost is read from the API's own price list, /.well-known/x402 on the same
-host (cached for an hour), so a price change needs no new release. A 402 that asks for more than that list
-says is refused. If the list cannot be fetched, the prices built into this release are used instead.
+Prices: the prices built into this release (prices.json, shown in each tool's description) are a hard
+limit. A 402 that asks for more is refused before anything is signed, so a price rise needs a new release
+of swaphunt-mcp. A lower live price is paid. The API's own price list, /.well-known/x402 on the same host
+(cached for an hour), can only lower the limit: a 402 above the listed price is refused as well.
 
 pm_fees is free and runs locally with pmfees (https://github.com/swaphunt/pmfees): no API call, no payment.
 
@@ -27,6 +28,7 @@ import sys
 import time
 from decimal import Decimal
 from importlib import resources
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlsplit
 
@@ -44,17 +46,36 @@ from x402.mechanisms.evm import EthAccountSigner
 from x402.schemas.errors import NoMatchingRequirementsError
 
 from swaphunt_mcp.x402_guard import (PAY_TO_ALLOWLIST as SWAPHUNT_ONLY, PaymentBlocked, PendingPayments,
-                                     guarded_client, refusal)
+                                     guarded_client, max_spend_from_env, refusal)
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 ICON_URL = "https://raw.githubusercontent.com/swaphunt/x402-examples/main/mcp-server/assets/icon-512.png"
-MAX_SPEND = float(os.getenv("MAX_SPEND_USD") or "0.10")  # empty counts as unset
+try:
+    MAX_SPEND = max_spend_from_env()  # a finite number >= 0; empty counts as unset
+except ValueError as e:
+    sys.exit(str(e))
 PAY = os.getenv("X402_PAY") == "1"
 HEADERS = {"User-Agent": f"swaphunt-mcp/{__version__}"}  # so SwapHunt can tell this client's traffic apart
-# The key can come from a file, so it never has to sit in an MCP client's config file.
-if not os.getenv("PRIVATE_KEY") and os.getenv("PRIVATE_KEY_FILE"):
-    with open(os.path.expanduser(os.environ["PRIVATE_KEY_FILE"])) as f:
-        os.environ["PRIVATE_KEY"] = f.read().strip()
+_private_key: str | None = None  # read by main() only when X402_PAY=1; never put back into the environment
+
+
+def _load_private_key() -> str | None:
+    """PRIVATE_KEY, or PRIVATE_KEY_FILE so the key never has to sit in an MCP client's config file.
+
+    Exits if both are set, or if the file can be read by other users (POSIX)."""
+    key, path = os.getenv("PRIVATE_KEY"), os.getenv("PRIVATE_KEY_FILE")
+    if key and path:
+        sys.exit("Set PRIVATE_KEY or PRIVATE_KEY_FILE, not both.")
+    if path:
+        p = Path(path).expanduser()
+        try:
+            mode = p.stat().st_mode
+            if os.name == "posix" and mode & 0o077:
+                sys.exit(f"PRIVATE_KEY_FILE {p} can be read by other users. Run: chmod 600 {p}")
+            key = p.read_text().strip()
+        except OSError as e:
+            sys.exit(f"PRIVATE_KEY_FILE {p} cannot be read ({type(e).__name__}).")
+    return key or None
 
 
 def _payto_allowlist() -> frozenset[str]:
@@ -108,14 +129,13 @@ def _usd(req) -> float:
     return int(req.amount) / 1e6  # only valid for USDC, which _quote enforces
 
 
-# --- Advertised prices from the API's price list -----------------------------------
-# /.well-known/x402 lists every paid route with its accepted payments. Its USDC-on-Base amount is the
-# "advertised" price a 402 may not exceed. The list is fetched on the first paid call and again after
-# PRICE_LIST_TTL seconds. If it cannot be fetched (or a route is missing from it), the price built into
-# this release is the limit; a list that was fetched before stays in use until a fetch succeeds again.
-
+# --- Advertised prices ----------------------------------------------------------------
 # Built-in prices: {path: USD} in prices.json, written by scripts/snapshot_402.py from the live 402s. Tool
-# descriptions and the fallback limit both read it, so they cannot disagree.
+# descriptions and the price limit both read it, so they cannot disagree: a 402 above it is never paid,
+# and a price rise needs a new release.
+# /.well-known/x402 lists every paid route with its accepted payments. Its USDC-on-Base amount can only
+# lower the limit (a 402 above the listed price is refused too). The list is fetched on the first paid call
+# and again after PRICE_LIST_TTL seconds; a list that was fetched before stays in use until a fetch succeeds.
 PRICES: dict[str, float] = {p: float(v) for p, v in json.loads(
     resources.files("swaphunt_mcp").joinpath("prices.json").read_text())["usd"].items()}
 
@@ -160,18 +180,16 @@ async def _refresh_price_list() -> None:
             fresh = _parse_price_list(r.json())
         except Exception as e:
             print(f"swaphunt-mcp: price list unavailable ({type(e).__name__}); using "
-                  f"{'the last fetched list' if _price_list else 'built-in prices'}", file=sys.stderr)
+                  f"{'the last fetched list' if _price_list else 'only built-in prices'}", file=sys.stderr)
             return
         if fresh:
             _price_list = fresh
 
 
-async def advertised_price(path: str, built_in: float) -> tuple[float, str]:
-    """The most a call to `path` may cost, and where that limit comes from."""
+async def listed_price(path: str) -> float | None:
+    """The price of `path` in the API's price list, or None if the list or the route is unavailable."""
     await _refresh_price_list()
-    if path in _price_list:
-        return _price_list[path], "the API's price list"
-    return built_in, "the price built into this release"
+    return _price_list.get(path)
 
 
 class NotCovered(Exception):
@@ -228,7 +246,8 @@ def _refused_before_signing(e: BaseException) -> bool:
 async def call(path: str, **params: Any) -> dict:
     """Quote, check price and budget, pay, return the data plus what it cost.
 
-    The limit normally comes from the API's price list; PRICES[path] (prices.json) is the fallback.
+    PRICES[path] (prices.json, the price in the tool's description) is a hard limit; the API's price list
+    can only lower it.
     """
     advertised = PRICES[path]
     global _spent, _calls
@@ -240,11 +259,15 @@ async def call(path: str, **params: Any) -> dict:
     except Exception as e:
         return {"error": f"Not paid: {type(e).__name__}: {str(e)[:300]}"}
     price = _usd(quote)
-    limit, source = await advertised_price(path, advertised)
+    listed = await listed_price(path)
     # These checks run before anything is signed, in dry runs too, so a dry run shows what would be refused.
-    if price > limit + 1e-9:
-        return {"error": f"Refused: {path} now costs ${price:.3f}, more than the advertised ${limit:.3f} "
-                         f"({source}). Nothing was signed or paid."}
+    if price > advertised + 1e-9:
+        return {"error": f"Refused: {path} now costs ${price:.3f}, more than the ${advertised:.3f} listed in this "
+                         f"release of swaphunt-mcp ({__version__}). Update swaphunt-mcp to pay the new price. "
+                         "Nothing was signed or paid."}
+    if listed is not None and price > listed + 1e-9:
+        return {"error": f"Refused: {path} now costs ${price:.3f}, more than the advertised ${listed:.3f} "
+                         "(the API's price list). Nothing was signed or paid."}
     if price > MAX_SPEND + 1e-9:
         return {"error": f"Refused: {path} costs ${price:.3f}, more than MAX_SPEND_USD=${MAX_SPEND:g}. "
                          "Nothing was signed or paid."}
@@ -282,7 +305,7 @@ async def call(path: str, **params: Any) -> dict:
     # The session reservation is released only when it is certain nothing was signed. A signed payment
     # without a confirmed settlement stays counted, and stays in the journal until it is reconciled.
     try:
-        signer = EthAccountSigner(Account.from_key(os.environ["PRIVATE_KEY"]))
+        signer = EthAccountSigner(Account.from_key(_private_key))
         client = guarded_client(signer, int(quote.amount), PENDING, entry, quote=quote, allowlist=PAYTO_ALLOWLIST)
     except Exception as e:
         PENDING.finish(entry, settled=False)
@@ -747,8 +770,12 @@ def main() -> None:
     elif "--check" in sys.argv:
         asyncio.run(check_prices())
     else:
-        if PAY and not os.getenv("PRIVATE_KEY"):
-            sys.exit("X402_PAY=1 needs PRIVATE_KEY or PRIVATE_KEY_FILE (a dedicated wallet with a few dollars of USDC on Base).")
+        global _private_key
+        if PAY:
+            _private_key = _load_private_key()
+            if not _private_key:
+                sys.exit("X402_PAY=1 needs PRIVATE_KEY or PRIVATE_KEY_FILE "
+                         "(a dedicated wallet with a few dollars of USDC on Base).")
         if PAY and not PAYTO_ALLOWLIST:
             print("swaphunt-mcp: PAYTO_ALLOWLIST is set but empty, so no payment will be made.", file=sys.stderr)
         mcp.run()  # stdio

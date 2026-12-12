@@ -76,3 +76,19 @@ def test_every_pip_install_requires_hashes():
     assert installs, "the READMEs and CI install from requirements files"
     for path, line in installs:
         assert "--require-hashes" in line, f"{path}: {line}"
+
+
+PAYMENT_STACK = {"x402", "eth-account", "eth-keys", "eth-keyfile", "eth-utils", "eth-abi", "eth-hash", "eth-rlp",
+                 "rlp", "hexbytes", "pycryptodome", "web3", "httpx"}
+
+
+def test_mcp_package_pins_its_payment_stack_exactly():
+    # The published wheel runs in the process that holds the private key: everything that handles the key,
+    # signs or sends a payment is pinned to the version tested here, not only the direct dependencies.
+    deps = tomllib.loads((ROOT / "mcp-server/pyproject.toml").read_text())["project"]["dependencies"]
+    assert all("==" in d for d in deps), [d for d in deps if "==" not in d]
+    shipped = pins("\n".join(deps))
+    assert PAYMENT_STACK <= shipped.keys(), PAYMENT_STACK - shipped.keys()
+    locked = pins((ROOT / "tests/requirements.txt").read_text())
+    for name, version in shipped.items():
+        assert locked.get(name) == version, f"{name}=={version} is not the tested (locked) version"

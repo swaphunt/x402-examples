@@ -21,7 +21,7 @@ from x402.http import decode_payment_required_header, decode_payment_response_he
 from x402.http.clients import x402HttpxClient
 from x402.mechanisms.evm import EthAccountSigner
 
-from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal
+from x402_guard import PaymentBlocked, PendingPayments, guarded_client, max_spend_from_env, refusal
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 ENDPOINTS = [  # (path, query params, advertised price in USDC atomic units, see docs/endpoints.md)
@@ -32,7 +32,10 @@ ENDPOINTS = [  # (path, query params, advertised price in USDC atomic units, see
 ]
 FEAR_GREED = "/v1/market/fear-greed/compare"
 ATTRIBUTION = "Data provided by Alternative.me Crypto Fear & Greed Index"
-MAX_SPEND = float(os.getenv("MAX_SPEND_USD") or "0.10")
+try:
+    MAX_SPEND = max_spend_from_env()  # a finite number >= 0; empty counts as unset
+except ValueError as e:
+    sys.exit(str(e))
 PAY = "--pay" in sys.argv or os.getenv("X402_PAY") == "1"
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "anthropic")  # anthropic | ollama | none
 DEFAULT_MODELS = {"anthropic": "claude-haiku-5-5", "ollama": "qwen3.5:9b"}
