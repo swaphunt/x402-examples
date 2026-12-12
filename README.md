@@ -10,7 +10,7 @@ These examples get you from zero to a paid call in a few minutes, and show how t
 
 ## MCP server (swaphunt-mcp)
 
-This repo also holds **swaphunt-mcp**, an MCP server for Claude Desktop, Claude Code, Cursor and other MCP clients: 30 SwapHunt market tools, paid per call in USDC on Base with a session spending cap, plus `pm_fees`, a free local fee calculator for Kalshi and Polymarket. Without `X402_PAY=1` it is a dry run that pays nothing.
+This repo also holds **swaphunt-mcp**, an MCP server for Claude Desktop, Claude Code, Cursor and other MCP clients: 32 tools: 30 SwapHunt market tools at $0.001-0.005 per call (the built-in prices in `prices.json`), paid in USDC on Base with a session spending cap, plus 2 free tools: `pm_fees`, a local fee calculator for Kalshi and Polymarket, and `get_spending`. Without `X402_PAY=1` it is a dry run that pays nothing.
 
 ```bash
 uvx swaphunt-mcp            # needs uv: https://docs.astral.sh/uv/
@@ -24,7 +24,7 @@ Setup per client, settings, the tool list with prices and the hosted free trial:
 |---|---|---|---|
 | [quickstart](quickstart/) | Python, TypeScript | One paid call to `/v1/market/fear-greed` | $0.001 |
 | [daily-brief](daily-brief/) | Python | Fear & Greed with its 1, 7 and 30-day changes, halving countdown, trading session and weekend liquidity, summarized by an LLM and delivered to stdout, Telegram, Discord or email | $0.013 + LLM tokens |
-| [mcp-server](mcp-server/) | Python (`uvx swaphunt-mcp`) | 30 SwapHunt tools (Hyperliquid prices, regime, volatility, funding, coin strength, dip/breakout/FOMO checks; Fear & Greed) for Claude and other AI agents, paid per call with a session cap | $0.001-0.005 per tool call |
+| [mcp-server](mcp-server/) | Python (`uvx swaphunt-mcp`) | 32 tools for Claude and other AI agents: 30 paid SwapHunt tools (Hyperliquid prices, regime, volatility, funding, coin strength, dip/breakout/FOMO checks; Fear & Greed) with a session cap, and 2 free (`pm_fees`, `get_spending`) | $0.001-0.005 per paid tool call |
 | [alert-bot](alert-bot/) | Python | Checks one price on an interval and messages you on Telegram when it crosses a threshold | $0.001 per check |
 
 The API has 30 paid endpoints, from $0.001 to $0.005 per call; the live list with parameters is in the [OpenAPI docs](https://x402.swaphunt.dev/docs). Prices, parameters and example responses for the core endpoints: [docs/endpoints.md](docs/endpoints.md).
