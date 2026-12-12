@@ -1,4 +1,4 @@
 # Direct dependencies. The lock with every transitive package and its sha256 hashes is requirements.txt:
 # edit here, then run scripts/lock_deps.sh. Install with: pip install --require-hashes -r requirements.txt
-x402[httpx,evm]==2.29.0
-anthropic==2.14.0
+x402[httpx,evm]==2.30.0
+anthropic==2.18.0
