@@ -15,4 +15,4 @@ hexbytes==2.0.0
 pycryptodome==3.24.1
 web3==8.0.0
 httpx==0.29.0
-pytest==8.4.2
+pytest==9.2.0
