@@ -27,7 +27,7 @@ Setup per client, settings, the tool list with prices and the hosted free trial:
 | [mcp-server](mcp-server/) | Python (`uvx swaphunt-mcp`) | 32 tools for Claude and other AI agents: 30 paid SwapHunt tools (Hyperliquid prices, regime, volatility, funding, coin strength, dip/breakout/FOMO checks; Fear & Greed) with a session cap, and 2 free (`pm_fees`, `get_spending`) | $0.001-0.005 per paid tool call |
 | [alert-bot](alert-bot/) | Python | Checks one price on an interval and messages you on Telegram when it crosses a threshold | $0.001 per check |
 
-The API has 30 paid endpoints, from $0.001 to $0.005 per call; the live list with parameters is in the [OpenAPI docs](https://x402.swaphunt.dev/docs). Prices, parameters and example responses for the core endpoints: [docs/endpoints.md](docs/endpoints.md).
+The API has 31 paid endpoints, from $0.001 to $0.005 per call; the live list with parameters is in the [OpenAPI docs](https://x402.swaphunt.dev/docs). Prices, parameters and example responses for the core endpoints: [docs/endpoints.md](docs/endpoints.md).
 
 Fear & Greed data comes from Alternative.me, which asks for attribution next to its data. The responses include an `attribution` field with the text to show.
 
