@@ -1,6 +1,6 @@
 # Test dependencies: the MCP server's own (same pins as mcp-server/pyproject.toml, checked by
 # tests/test_dependency_locks.py) plus pytest. Lock: tests/requirements.txt, via scripts/lock_deps.sh.
-x402[httpx,evm]==2.29.0
+x402[httpx,evm]==2.30.0
 mcp==2.3.0
 pmfees==0.5.0
 eth-account==0.14.0
