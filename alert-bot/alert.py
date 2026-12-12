@@ -22,7 +22,7 @@ from x402.http.clients import x402HttpxClient
 from x402.mechanisms.evm import EthAccountSigner
 from x402.schemas.errors import NoMatchingRequirementsError
 
-from x402_guard import PaymentBlocked, PendingPayments, guarded_client, refusal
+from x402_guard import PaymentBlocked, PendingPayments, guarded_client, max_spend_from_env, refusal
 
 BASE = (os.getenv("SWAPHUNT_API_URL") or "https://x402.swaphunt.dev").rstrip("/")  # override only for tests
 URL = BASE + "/v1/tools/price"
@@ -31,7 +31,10 @@ ASSET = os.getenv("ALERT_ASSET") or "BTC"
 BELOW = float(os.environ["ALERT_BELOW"]) if os.getenv("ALERT_BELOW") else None
 ABOVE = float(os.environ["ALERT_ABOVE"]) if os.getenv("ALERT_ABOVE") else None
 INTERVAL_MIN = float(os.getenv("ALERT_INTERVAL_MIN") or "15")
-MAX_SPEND = float(os.getenv("MAX_SPEND_USD") or "0.10")
+try:
+    MAX_SPEND = max_spend_from_env()  # a finite number >= 0; empty counts as unset
+except ValueError as e:
+    sys.exit(str(e))
 PAY = "--pay" in sys.argv or os.getenv("X402_PAY") == "1"
 ONCE = "--once" in sys.argv
 HERE = os.path.dirname(os.path.abspath(__file__))

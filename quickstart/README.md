@@ -82,7 +82,8 @@ What the scripts pay, and to whom, is fixed in the code, not taken from the API:
 
 - **At most the advertised price** ($0.001 for this endpoint). A 402 that asks for more is refused before anything is signed.
 - **Only SwapHunt's own address** (`0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`, the payTo allowlist). Any other payTo is refused; an empty allowlist pays no one.
-- **Only exact USDC on Base**, and only `paymentFlow` `authorization` (an `upfront` payment settles before the data is sent).
+- **Only exact USDC on Base**, and only `paymentFlow` `authorization` (an `upfront` payment settles before the data is sent), as an EIP-3009 authorization valid for at most 300 seconds (`maxTimeoutSeconds` 1 to 300).
+- **No redirects.** Neither the unpaid request nor the paid one follows a redirect, so the payment goes only to the URL that was shown.
 - **Exactly the terms shown.** The paid request may not change the amount or payTo of the dry run.
 - **Never twice for one call.** Every signed payment is written to `.x402-pending.json` (or `X402_PENDING_FILE`) before it is sent and removed when the API confirms it. If a run fails after signing (timeout, lost response), the next run signs nothing until the outcome is known: once the authorization has expired (at most a few minutes), the script asks the USDC contract on Base (`BASE_RPC_URL`, default `https://mainnet.base.org`, read-only) whether it was used. If it was, that run pays nothing and says so; if not, it goes on. If the API offers the `payment-identifier` extension, the payment carries an id that stays the same across attempts.
 

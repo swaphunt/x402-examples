@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server that gives Claude and other AI 
 
 One tool is free and runs entirely on your machine: `pm_fees` computes the exact trading fee for an order on Kalshi, Polymarket US or polymarket.com with [pmfees](https://github.com/swaphunt/pmfees), from each platform's official fee schedule. It makes no API call and pays nothing.
 
-Every tool description states its price, so the agent can see what a call costs before making it. Prices can change: the server reads the current prices from the API's price list, [`/.well-known/x402`](https://x402.swaphunt.dev/.well-known/x402), and the prices in the table below are the ones built into this release.
+Every tool description states its price, so the agent can see what a call costs before making it. That price, the one in the table below, is the most the tool ever pays: if SwapHunt raises a price, the tool refuses before signing and says that swaphunt-mcp needs an update. A lower live price is paid.
 
 ```bash
 uvx swaphunt-mcp            # needs uv: https://docs.astral.sh/uv/
@@ -84,7 +84,7 @@ Free and local: computed by [pmfees](https://github.com/swaphunt/pmfees) inside 
 |---|---|
 | `platform` | `kalshi`, `polymarket-us` or `polymarket` (polymarket.com) |
 | `price` | Contract price in dollars, 0 < price < 1 |
-| `contracts` | Number of contracts, not dollars (for a USD amount: contracts = USD / price, e.g. $100 at 0.40 = 250). Order size: whole contracts on Kalshi, steps of 0.01 on Polymarket US, up to 6 decimals on polymarket.com |
+| `contracts` | Number of contracts, not dollars (for a USD amount: contracts = USD / price, e.g. $100 at 0.40 = 250). Order size: steps of 0.01 on Kalshi (fractional trading) and Polymarket US, up to 6 decimals on polymarket.com |
 | `side` | `taker` (default) or `maker` |
 | `direction` | `buy` (default) or `sell`; the break-even exit is the opposite order |
 | `category` | Required for `polymarket`: Crypto, Sports, Economics, Culture, Weather, Other, Combos, Finance, Politics, Mentions, Tech, Geopolitics |
@@ -100,7 +100,7 @@ Kalshi, 7 contracts at 33¢ (fee + position cost rounds up to a whole centicent)
  "as_of": "2026-11-10", "fee_schedule_version": "7.7.26", "pmfees_version": "0.1.1", "...": "..."}
 ```
 
-An order the platform would not accept returns pmfees' reason, for example `{"error": "invalid_input", "message": "contracts must be a multiple of 1 on kalshi (whole contracts only, e.g. 7)", "platform": "kalshi"}`.
+An order the platform would not accept returns pmfees' reason, for example `{"error": "invalid_input", "message": "contracts must be a multiple of 0.01 on kalshi (steps of 0.01 contracts on markets with fractional trading, e.g. 1.55)", "platform": "kalshi"}`.
 
 Not modelled (as in pmfees): Polymarket US combo fees and maker rebates, polymarket.com rebate programs, and per-market exceptions. The SwapHunt x402 API also sells the same calculation as `/v1/pm/fees`; this tool does not call it.
 
@@ -124,20 +124,20 @@ The server runs with [uv](https://docs.astral.sh/uv/)'s `uvx`, which downloads i
 | Variable | Default | Effect |
 |---|---|---|
 | `X402_PAY` | off | Without `X402_PAY=1`, every tool runs as a dry run: it reports the price and returns no data. |
-| `PRIVATE_KEY_FILE` | | Optional, only needed to pay. Path to a file with the wallet's private key (recommended). |
+| `PRIVATE_KEY_FILE` | | Optional, only needed to pay. Path to a file with the wallet's private key (recommended). Read only when `X402_PAY=1`; on Linux and macOS the file must not be readable by other users (`chmod 600`). |
 | `PRIVATE_KEY` | | Optional, only needed to pay. The key itself, if you prefer an environment variable. |
-| `MAX_SPEND_USD` | `0.10` | Spending cap for the session (one server process). Calls beyond it are refused, not paid. |
+| `MAX_SPEND_USD` | `0.10` | Spending cap for the session (one server process). Calls beyond it are refused, not paid. Must be a number of USD, 0 or more; anything else stops the server at start. |
 | `PAYTO_ALLOWLIST` | SwapHunt's address | Comma-separated addresses the server may pay. A quote to any other `payTo` is refused before anything is signed. Set but empty: no payment at all. |
 | `X402_PENDING_FILE` | `~/.local/state/swaphunt-mcp/pending-payments.json` | Journal of signed payments whose outcome is not known yet (see below). |
 | `BASE_RPC_URL` | `https://mainnet.base.org` | Base JSON-RPC, used read-only to reconcile a payment with an unknown outcome. |
 
-Each payment is also locked to the price, asset (USDC), network (Base) and `payTo` address the API quoted for that call, and a tool refuses to pay more than the advertised price. The advertised price comes from the API's price list at `/.well-known/x402` (fetched on the first paid call and again after an hour), so a price change needs no new release. If the list cannot be fetched, the price built into this release (the one in the tool description) is the limit. A call that costs more than `MAX_SPEND_USD` on its own is refused as well, and so is a 402 with `paymentFlow` `upfront` or `escrow` (they settle before the data is sent).
+Each payment is also locked to the price, asset (USDC), network (Base) and `payTo` address the API quoted for that call, and a tool refuses to pay more than the advertised price. The advertised price is the one built into this release (`prices.json`, the price in the tool description), so a price rise needs a new release; the error names the new price and the listed one. The API's price list at `/.well-known/x402` (fetched on the first paid call and again after an hour) can only lower the limit. A call that costs more than `MAX_SPEND_USD` on its own is refused as well, and so is a 402 with `paymentFlow` `upfront` or `escrow` (they settle before the data is sent), a transfer method other than EIP-3009, or a `maxTimeoutSeconds` outside 1 to 300 seconds.
 
 **Base only.** The API accepts USDC on Base, Polygon, Arbitrum and Solana at the same price, but this server pays on Base only: it picks the USDC-on-Base option from each 402 and refuses a quote without one. To pay on another network, call the API directly with an x402 client for that network (see the [endpoint docs](../docs/endpoints.md)).
 
 The server pays only SwapHunt's own address, `0xD6b585DD2F48263D08FB75EA28c1598d845d23a8`, unless you set `PAYTO_ALLOWLIST`. A dry run shows the address a call would pay (`pay_to`). If SwapHunt ever changes its address, calls are refused until you update the list (or the server), which is the point.
 
-**No double payment.** Every signed payment is written to `X402_PENDING_FILE` before it is sent and removed when the API confirms it. If a call fails after signing (timeout, lost response), the result says "possibly paid", it counts against the cap, and no new payment is signed, in this session or after a restart, until the outcome is known. That happens automatically: once the authorization has expired on Base (at most a few minutes), the server asks the USDC contract whether it was used. If it was, the retry of that call returns "was settled" and pays nothing; if not, nothing was paid and calls go on as usual. Two identical calls at the same time pay once. If the API offers the `payment-identifier` extension, each payment carries an id that stays the same across attempts at the same call.
+**No double payment.** Every signed payment is written to `X402_PENDING_FILE` before it is sent and removed when the API confirms it. If a call fails after signing (timeout, lost response), the result says "possibly paid", it counts against the cap, and no new payment is signed, in this session or after a restart, until the outcome is known. That happens automatically: once the authorization has expired on Base (at most a few minutes), the server asks the USDC contract whether it was used. If it was, that call returns "was settled" and is not paid again for as long as the server runs (the payment went through, only its data was lost); if not, nothing was paid and calls go on as usual. Two identical calls at the same time pay once. If the API offers the `payment-identifier` extension, each payment carries an id that stays the same across attempts at the same call.
 
 ## Claude Code
 

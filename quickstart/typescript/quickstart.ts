@@ -1,7 +1,7 @@
 // One x402 call to SwapHunt. Dry run by default; pass --pay (or X402_PAY=1) to pay.
 // It pays only what it shows: the advertised price ($0.001), in USDC on Base, to SwapHunt's own address,
 // and never twice for one call (the pending-payment journal below; same rules as ../python/x402_guard.py).
-import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
@@ -17,10 +17,12 @@ const PAY_TO_ALLOWLIST = new Set(["0xd6b585dd2f48263d08fb75ea28c1598d845d23a8"])
 const BASE_MAINNET = "eip155:8453";
 const USDC_ON_BASE = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const PAY = process.argv.includes("--pay") || process.env.X402_PAY === "1";
+const MAX_TIMEOUT_SECONDS = 300; // longest validity window signed; SwapHunt's own 402s ask for 300
 const PENDING = process.env.X402_PENDING_FILE || fileURLToPath(new URL(".x402-pending.json", import.meta.url));
 const KEY = `GET ${PATH}`; // what one call is: a retry of it must never pay twice
 
-type Req = { scheme: string; network: string; asset: string; amount: string; payTo: string; extra?: Record<string, unknown> };
+type Req = { scheme: string; network: string; asset: string; amount: string; payTo: string; maxTimeoutSeconds?: number;
+  extra?: Record<string, unknown> };
 const usd = (atomic: bigint | string | number) => `$${(Number(atomic) / 1e6).toFixed(3)}`;
 const stop = (msg: string): never => { console.error(msg); process.exit(1); };
 
@@ -34,6 +36,12 @@ function refusal(r: Req): string | null {
   const flow = r.extra?.paymentFlow;
   if (flow !== undefined && flow !== "authorization")
     return `paymentFlow "${flow}" settles before the data is sent; only "authorization" is paid`;
+  const method = r.extra?.assetTransferMethod;
+  if (method !== undefined && method !== "eip3009")
+    return `assetTransferMethod "${method}" is not paid; only EIP-3009 authorizations are`;
+  const t = r.maxTimeoutSeconds;
+  if (typeof t !== "number" || !Number.isFinite(t) || t < 1 || t > MAX_TIMEOUT_SECONDS)
+    return `maxTimeoutSeconds ${t} is outside 1..${MAX_TIMEOUT_SECONDS}`;
   return null;
 }
 
@@ -60,7 +68,8 @@ function journal<T>(fn: (s: State) => T): T {
   try {
     const state: State = { entries: [], payment_ids: {}, ...(existsSync(PENDING) ? JSON.parse(readFileSync(PENDING, "utf8")) : {}) };
     const result = fn(state);
-    writeFileSync(`${PENDING}.tmp`, JSON.stringify(state, null, 1));
+    const fd = openSync(`${PENDING}.tmp`, "w");
+    try { writeFileSync(fd, JSON.stringify(state, null, 1)); fsyncSync(fd); } finally { closeSync(fd); } // on disk first
     renameSync(`${PENDING}.tmp`, PENDING);
     return result;
   } finally { unlinkSync(lock); }
@@ -96,9 +105,9 @@ async function begin(): Promise<Entry> {
   const result = journal((s): Entry | string => {
     for (const e of [...s.entries]) {
       if (!e.nonce) {
-        if (Date.now() / 1000 - e.created < 600 && e.pid !== process.pid && alive(e.pid))
-          return `another process is paying for ${e.key} right now; try again in a moment`;
-        s.entries.splice(s.entries.indexOf(e), 1); // reserved, never signed
+        if (e.pid !== process.pid && alive(e.pid)) // a living process may still sign it: never dropped while it runs
+          return `another process (pid ${e.pid}) is paying for ${e.key} right now; try again in a moment`;
+        s.entries.splice(s.entries.indexOf(e), 1); // its process is gone, so it never signs anything
         continue;
       }
       if (!outcomes.has(e.id)) return "the journal changed while it was checked; try again";
@@ -106,7 +115,7 @@ async function begin(): Promise<Entry> {
       const what = `an earlier payment of ${usd(e.amount!)} for ${e.key} (signed ${when(e.signed!)})`;
       if (outcomes.get(e.id)) {
         const note = `${what} was settled: it was paid, but its data was lost. See the wallet ${e.from} on basescan.org`;
-        if (e.key === KEY) return `${note}. This retry pays nothing; run again to pay for fresh data`;
+        if (e.key === KEY) return `${note}. This run pays nothing, so a retry cannot pay twice`;
         console.log(note);
       } else {
         console.log(`${what} never settled: it was not paid and now never can be`);
@@ -124,8 +133,10 @@ async function begin(): Promise<Entry> {
 
 // --- The call ----------------------------------------------------------------------------------------
 // Unpaid request -> 402. The PAYMENT-REQUIRED header is base64 JSON with the price.
-const header = (await fetch(BASE + PATH)).headers.get("PAYMENT-REQUIRED")!;
-const accepts: Req[] = JSON.parse(Buffer.from(header, "base64").toString()).accepts;
+// Redirects are never followed, here or on the paid request: the payment goes only to the URL that was shown.
+const header = (await fetch(BASE + PATH, { redirect: "manual" })).headers.get("PAYMENT-REQUIRED");
+if (!header) stop(`Not paying: ${BASE + PATH} did not answer with a 402 and a PAYMENT-REQUIRED header.`);
+const accepts: Req[] = JSON.parse(Buffer.from(header!, "base64").toString()).accepts;
 const reasons = accepts.map(refusal);
 const shown = accepts[reasons.indexOf(null)];
 if (!shown) stop(`Not paying: ${reasons[0]}.`);
@@ -165,7 +176,8 @@ client.onAfterPaymentCreation(async ({ paymentPayload }: any) => { // written do
 });
 
 let res: Response | undefined, error: unknown;
-try { res = await wrapFetchWithPayment(fetch, client)(BASE + PATH); } catch (e) { error = e; }
+const noRedirects = (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: "manual" });
+try { res = await wrapFetchWithPayment(noRedirects, client)(BASE + PATH); } catch (e) { error = e; }
 const receipt = res?.headers.get("PAYMENT-RESPONSE");
 const settled = res?.status === 200 && !!receipt && decodePaymentResponseHeader(receipt).success;
 const unresolved = journal((s) => {

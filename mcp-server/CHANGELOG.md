@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Changed: the price in each tool description (`prices.json`) is a hard limit. A 402 above it is refused before signing, with the new and the listed price and a note that swaphunt-mcp needs an update; a lower live price is paid. The API's price list can only lower the limit.
+- Fixed: a call whose earlier payment turned out to be settled (paid, response lost) is not paid again while the server runs, and the error no longer suggests running it again.
+- Fixed: a 402 with `maxTimeoutSeconds` outside 1 to 300 seconds, or a transfer method other than EIP-3009, is refused before signing.
+- Fixed: `MAX_SPEND_USD` must be a finite number of USD, 0 or more (`nan`, `inf` and negative values stop the server at start).
+- Fixed: `PRIVATE_KEY_FILE` is read only when `X402_PAY=1`, stays out of the process environment, and is refused if other users can read it (or if `PRIVATE_KEY` is set as well).
+- Fixed: the payment journal is written to disk (fsync) before it replaces the old one, is locked on Windows too, and a reservation is never dropped while the process that made it is running.
+- Changed: the payment stack (eth-account, web3, httpx and the packages that handle the key) is pinned to the tested versions, not only the direct dependencies. pmfees 0.5.0 (was 0.3.1): Kalshi accepts fractional contracts in steps of 0.01.
+
 ## 0.9.2 (2026-12-10)
 
 - Fixed: 9 of 30 tool descriptions showed the prices from SwapHunt's price test, which ended on 2026-12-09, not the live prices: `get_fear_greed`, `get_price`, `get_trading_session` and `get_weekend_liquidity` $0.001 (were $0.005), `get_market_regime` and `get_volatility` $0.002 (were $0.010), `get_funding_rates`, `get_coin_strength` and `get_momentum_rank` $0.003 (were $0.015). Payments were not affected: the limit comes from the API's live price list.
