@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 (2026-12-12)
 
 - Changed: the price in each tool description (`prices.json`) is a hard limit. A 402 above it is refused before signing, with the new and the listed price and a note that swaphunt-mcp needs an update; a lower live price is paid. The API's price list can only lower the limit.
 - Fixed: a call whose earlier payment turned out to be settled (paid, response lost) is not paid again while the server runs, and the error no longer suggests running it again.
